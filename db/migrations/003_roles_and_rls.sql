@@ -31,6 +31,11 @@ BEGIN
     ELSE
         EXECUTE format('ALTER ROLE mcp_audit_writer WITH LOGIN PASSWORD %L', aw_pass);
     END IF;
+
+    EXECUTE format(
+        'GRANT CONNECT ON DATABASE %I TO read_only_agent, mcp_audit_writer',
+        current_database()
+    );
 END
 $$;
 
