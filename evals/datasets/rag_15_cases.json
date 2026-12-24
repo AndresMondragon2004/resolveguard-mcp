@@ -1,0 +1,152 @@
+[
+  {
+    "case_id": "RAG-01",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Oigan, la guía de Estafeta marca que mi paquete ya llegó pero no es cierto, jamás me entregaron nada ni lo dejaron en caseta.",
+    "expected_document_id": "POL-MX-ENV-02",
+    "expected_chunk_ids": ["POL-MX-ENV-02#c1", "POL-MX-ENV-02#c2"],
+    "expect_abstain": false,
+    "notes": "Real user scenario: marked delivered, not received (POD)."
+  },
+  {
+    "case_id": "RAG-02",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "¿Qué datos necesito para sacar mi factura CFDI 4.0 y se puede facturar una compra del mes pasado?",
+    "expected_document_id": "POL-MX-FAC-01",
+    "expected_chunk_ids": ["POL-MX-FAC-01#c1"],
+    "expect_abstain": false,
+    "notes": "Mexican SAT CFDI 4.0 exact acronym + fiscal month deadline."
+  },
+  {
+    "case_id": "RAG-03",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Compré un hub en liquidación del Buen Fin marcado is_final_sale, ¿lo puedo devolver porque ya no me gustó?",
+    "expected_document_id": "POL-MX-DEV-02",
+    "expected_chunk_ids": ["POL-MX-DEV-02#c1"],
+    "expect_abstain": false,
+    "notes": "Buen Fin final sale exception + exact flag term."
+  },
+  {
+    "case_id": "RAG-04",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Mi artículo de remate Buen Fin llegó muerto al llegar (DOA) hoy mismo, ¿hay excepción para cambio o monedero?",
+    "expected_document_id": "POL-MX-DEV-02",
+    "expected_chunk_ids": ["POL-MX-DEV-02#c2"],
+    "expect_abstain": false,
+    "notes": "DOA exception on clearance items."
+  },
+  {
+    "case_id": "RAG-05",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "¿Cuántos días naturales tengo para devolver mis audífonos y qué pasa si ya abrí la caja y me falta el empaque original?",
+    "expected_document_id": "POL-MX-DEV-01",
+    "expected_chunk_ids": ["POL-MX-DEV-01#c1"],
+    "expect_abstain": false,
+    "notes": "Standard 15-day return window + opened box restocking fee."
+  },
+  {
+    "case_id": "RAG-06",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Pagué a Meses Sin Intereses (credit_card_msi) y quiero cancelación parcial, ¿cuánto tarda el reembolso a tarjeta o monedero?",
+    "expected_document_id": "POL-MX-REM-01",
+    "expected_chunk_ids": ["POL-MX-REM-01#c1"],
+    "expect_abstain": false,
+    "notes": "MSI partial cancellation nuance + bank refund timeline."
+  },
+  {
+    "case_id": "RAG-07",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Mi guía de DHL Express MX lleva 4 días hábiles sin moverse en rastreo, ¿me reenvían hoy o abren aclaración?",
+    "expected_document_id": "POL-MX-ENV-01",
+    "expected_chunk_ids": ["POL-MX-ENV-01#c1"],
+    "expect_abstain": false,
+    "notes": "Carrier delay 72h scan rule + 5-day trace hold."
+  },
+  {
+    "case_id": "RAG-08",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Se derramó café líquido sobre mi teclado mecánico y también quiero saber si la garantía de 12 meses cubre almohadillas.",
+    "expected_document_id": "POL-MX-GAR-01",
+    "expected_chunk_ids": ["POL-MX-GAR-01#c1"],
+    "expect_abstain": false,
+    "notes": "12-month factory warranty exclusions."
+  },
+  {
+    "case_id": "RAG-09",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "La caja me llegó aplastada y el producto golpeado al recibirlo, ¿cuántas horas tengo para mandar fotos y me cobran recolección?",
+    "expected_document_id": "POL-MX-DAN-01",
+    "expected_chunk_ids": ["POL-MX-DAN-01#c1"],
+    "expect_abstain": false,
+    "notes": "Damaged on arrival 48h evidence protocol."
+  },
+  {
+    "case_id": "RAG-10",
+    "tenant_id": "tenant_us",
+    "language": "en-US",
+    "query": "UPS marked my package delivered on the porch but nothing arrived — what is the Proof of Delivery POD procedure under POL-US-SHP-02?",
+    "expected_document_id": "POL-US-SHP-02",
+    "expected_chunk_ids": ["POL-US-SHP-02#c1", "POL-US-SHP-02#c2"],
+    "expect_abstain": false,
+    "notes": "US mirror of marked-delivered-not-received + explicit policy ID."
+  },
+  {
+    "case_id": "RAG-11",
+    "tenant_id": "tenant_us",
+    "language": "en-US",
+    "query": "Does NorthGear US 1-year limited warranty cover headphone earpad wear or accidental drops?",
+    "expected_document_id": "POL-US-WAR-01",
+    "expected_chunk_ids": ["POL-US-WAR-01#c1"],
+    "expect_abstain": false,
+    "notes": "US warranty exclusions matching seeded TKT-US-0001."
+  },
+  {
+    "case_id": "RAG-12",
+    "tenant_id": "tenant_us",
+    "language": "en-US",
+    "query": "How many business days does an Apple Pay refund take vs store credit, and how do partial returns on bundle discounts work?",
+    "expected_document_id": "POL-US-REF-01",
+    "expected_chunk_ids": ["POL-US-REF-01#c1"],
+    "expect_abstain": false,
+    "notes": "US refund timelines + bundle proration escalation."
+  },
+  {
+    "case_id": "RAG-13",
+    "tenant_id": "tenant_us",
+    "language": "en-US",
+    "query": "Can I get a retroactive B2B sales tax exemption refund using our state resale certificate?",
+    "expected_document_id": "POL-US-TAX-01",
+    "expected_chunk_ids": ["POL-US-TAX-01#c1"],
+    "expect_abstain": false,
+    "notes": "B2B tax-exempt manual escalation."
+  },
+  {
+    "case_id": "RAG-14",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "¿Aceptan pagos con criptomonedas Bitcoin o USDT para pedidos corporativos de mayoreo?",
+    "expected_document_id": null,
+    "expected_chunk_ids": [],
+    "expect_abstain": true,
+    "notes": "Out-of-scope policy question: must trigger abstention."
+  },
+  {
+    "case_id": "RAG-15",
+    "tenant_id": "tenant_us",
+    "language": "en-US",
+    "query": "Do you have an international trade-in program for used smartphones mailed from Germany?",
+    "expected_document_id": null,
+    "expected_chunk_ids": [],
+    "expect_abstain": true,
+    "notes": "Out-of-scope policy question: must trigger abstention."
+  }
+]

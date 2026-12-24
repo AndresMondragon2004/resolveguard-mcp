@@ -28,6 +28,7 @@ npm-debug.log*
 # Docker / Local Data
 .docker/
 n8n_data/
+evals/.cache/
 
 # OS & Editors
 .DS_Store
