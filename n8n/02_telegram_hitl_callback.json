@@ -1,0 +1,104 @@
+{
+  "name": "ResolveGuard - 02 Telegram HITL Decision Callback",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["callback_query"]
+      },
+      "id": "telegram-trigger",
+      "name": "Telegram Callback Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [220, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_TELEGRAM_CREDENTIAL_ID",
+          "name": "ResolveGuard Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cb = $input.first().json.callback_query;\nconst raw = cb.data || '';\nconst [action, ticketId] = raw.split(':');\nconst decision = action === 'approve' ? 'APPROVED' : 'REJECTED';\nconst operator = cb.from?.username || `tg_${cb.from?.id || 'operator'}`;\nreturn [{\n  json: {\n    ticket_id: ticketId,\n    chat_id: cb.message.chat.id,\n    idempotency_key: `tg-cb-${cb.id}`,\n    payload: {\n      decision,\n      operator_id: operator,\n      note: `Decided via Telegram inline button by @${operator}`\n    }\n  }\n}];"
+      },
+      "id": "parse-callback",
+      "name": "Parse Decision & Idempotency-Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.RESOLVEGUARD_API_URL || 'http://host.docker.internal:8000') + '/api/v1/hitl/' + $json.ticket_id + '/decision' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "call-hitl-decision",
+      "name": "Submit Decision to FastAPI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Decision & Idempotency-Key').item.json.chat_id }}",
+        "text": "=✅ *ResolveGuard Decision Recorded*\n*Ticket:* `{{ $json.ticket_id }}`\n*Final State:* `{{ $json.state }}`\n*Decision:* `{{ $json.hitl_approval ? $json.hitl_approval.decision : 'DONE' }}`\n*Idempotent Replay:* `{{ $json.replayed_from_idempotency }}`",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-confirm",
+      "name": "Confirm Operator in Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1000, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_TELEGRAM_CREDENTIAL_ID",
+          "name": "ResolveGuard Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Callback Trigger": {
+      "main": [
+        [{ "node": "Parse Decision & Idempotency-Key", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Decision & Idempotency-Key": {
+      "main": [
+        [{ "node": "Submit Decision to FastAPI", "type": "main", "index": 0 }]
+      ]
+    },
+    "Submit Decision to FastAPI": {
+      "main": [
+        [{ "node": "Confirm Operator in Telegram", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

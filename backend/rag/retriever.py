@@ -245,7 +245,19 @@ class PolicyRetriever:
                                 FROM unnest(
                                     tsvector_to_array(to_tsvector('simple', %s))
                                 ) AS lex
-                                WHERE length(lex) >= 2
+                                WHERE (
+                                    length(lex) >= 4
+                                    OR lex ~ '[0-9_-]'
+                                    OR lex IN (
+                                        'pod', 'msi', 'doa', 'sat', 'ups',
+                                        'dhl', 'rls', 'mcp', 'b2b'
+                                    )
+                                )
+                                  AND lex NOT IN (
+                                      'para', 'como', 'pero', 'esta', 'este',
+                                      'esto', 'sobre', 'with', 'from', 'that',
+                                      'this', 'have', 'what', 'when', 'your'
+                                  )
                             ),
                             ''
                         )

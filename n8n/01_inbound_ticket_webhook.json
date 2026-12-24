@@ -1,0 +1,167 @@
+{
+  "name": "ResolveGuard - 01 Inbound Ticket Webhook & HITL Telegram Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "resolveguard-inbound",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-inbound",
+      "name": "Inbound Support Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst body = $input.first().json.body || $input.first().json;\nconst headers = $input.first().json.headers || {};\nconst providedKey = headers['idempotency-key'] || headers['Idempotency-Key'];\nconst fallbackHash = crypto\n  .createHash('sha256')\n  .update(`${body.tenant_id}|${body.customer_id}|${body.order_id || ''}|${body.subject}|${body.body}`)\n  .digest('hex')\n  .slice(0, 24);\nreturn [{\n  json: {\n    idempotency_key: providedKey || `n8n-${fallbackHash}`,\n    payload: {\n      tenant_id: body.tenant_id || 'tenant_mx',\n      customer_id: body.customer_id,\n      order_id: body.order_id || null,\n      language: body.language || 'es-MX',\n      subject: body.subject,\n      body: body.body\n    }\n  }\n}];"
+      },
+      "id": "build-idempotency",
+      "name": "Normalize & Build Idempotency-Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.RESOLVEGUARD_API_URL || 'http://host.docker.internal:8000' }}/api/v1/tickets",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "call-fastapi",
+      "name": "Forward to FastAPI Orchestrator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.state }}",
+              "operation": "equals",
+              "value2": "NEEDS_HUMAN_APPROVAL"
+            }
+          ]
+        }
+      },
+      "id": "check-hitl",
+      "name": "Needs Human Approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [980, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_OPERATOR_CHAT_ID }}",
+        "text": "=🚨 *ResolveGuard HITL Escalation*\n\n*Ticket:* `{{ $json.ticket_id }}`\n*Trace:* `{{ $json.trace_id }}`\n*Store:* `{{ $json.tenant_id }}` | *Priority:* `{{ $json.priority }}`\n*Reason:* `{{ $json.escalation_reason }}`\n*Action:* `{{ $json.hitl_approval ? $json.hitl_approval.action_type : 'manual_review' }}`\n\n*Draft Reply:*\n{{ $json.draft_customer_reply }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "✅ Approve",
+                    "additionalFields": {
+                      "callback_data": "=approve:{{ $json.ticket_id }}"
+                    }
+                  },
+                  {
+                    "text": "❌ Reject",
+                    "additionalFields": {
+                      "callback_data": "=reject:{{ $json.ticket_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-alert",
+      "name": "Send Telegram HITL Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1240, 200],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_TELEGRAM_CREDENTIAL_ID",
+          "name": "ResolveGuard Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ticket_id: $('Forward to FastAPI Orchestrator').item.json.ticket_id, trace_id: $('Forward to FastAPI Orchestrator').item.json.trace_id, state: $('Forward to FastAPI Orchestrator').item.json.state, escalation_reason: $('Forward to FastAPI Orchestrator').item.json.escalation_reason }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Inbound Caller",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1480, 300]
+    }
+  ],
+  "connections": {
+    "Inbound Support Webhook": {
+      "main": [
+        [{ "node": "Normalize & Build Idempotency-Key", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize & Build Idempotency-Key": {
+      "main": [
+        [{ "node": "Forward to FastAPI Orchestrator", "type": "main", "index": 0 }]
+      ]
+    },
+    "Forward to FastAPI Orchestrator": {
+      "main": [
+        [{ "node": "Needs Human Approval?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Needs Human Approval?": {
+      "main": [
+        [{ "node": "Send Telegram HITL Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Inbound Caller", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Telegram HITL Alert": {
+      "main": [
+        [{ "node": "Respond to Inbound Caller", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

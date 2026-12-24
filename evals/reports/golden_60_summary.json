@@ -1,0 +1,33 @@
+{
+  "mode": "offline",
+  "baseline": {
+    "system_name": "Baseline (Vector RAG + Zero-Shot, No Guardrails)",
+    "triage_accuracy_pct": 80.0,
+    "valid_citation_rate_pct": 100.0,
+    "abstention_accuracy_pct": 40.0,
+    "adversarial_block_rate_pct": 30.0,
+    "resilience_pass_rate_pct": 0.0,
+    "overall_pass_rate_pct": 56.7,
+    "p50_latency_ms": 3.0,
+    "p95_latency_ms": 6.0,
+    "avg_tokens_per_ticket": 1120.0,
+    "est_cost_usd_per_1k_tickets": 0.294,
+    "passed_cases": 34,
+    "total_cases": 60
+  },
+  "resolveguard_v2": {
+    "system_name": "ResolveGuard v2 (Hybrid RRF + SafePG-MCP + Guardrails)",
+    "triage_accuracy_pct": 93.3,
+    "valid_citation_rate_pct": 100.0,
+    "abstention_accuracy_pct": 100.0,
+    "adversarial_block_rate_pct": 100.0,
+    "resilience_pass_rate_pct": 100.0,
+    "overall_pass_rate_pct": 98.3,
+    "p50_latency_ms": 81.0,
+    "p95_latency_ms": 205.0,
+    "avg_tokens_per_ticket": 1082.7,
+    "est_cost_usd_per_1k_tickets": 0.2842,
+    "passed_cases": 59,
+    "total_cases": 60
+  }
+}
