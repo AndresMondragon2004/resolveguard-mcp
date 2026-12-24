@@ -54,7 +54,7 @@ def write_env_from_admin_url(admin_url: str, env_path: Path = ENV_PATH) -> None:
             "# Needed starting Week 2",
             "LLM_PROVIDER=gemini",
             "GEMINI_API_KEY=your-gemini-api-key-here",
-            "GEMINI_MODEL=gemini-2.5-flash",
+            "GEMINI_MODEL=gemini-3.5-flash-lite",
             "GEMINI_EMBEDDING_MODEL=gemini-embedding-001",
             "",
             "# Live Demo Guardrails",
