@@ -7,15 +7,24 @@ zero external API keys while still validating real PostgreSQL `pgvector` +
 
 from __future__ import annotations
 
+import json
 import os
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import psycopg
 import pytest
 from dotenv import load_dotenv
 
 from backend.rag.citations import CitationRef, verify_citations
-from backend.rag.embeddings import DeterministicHashEmbedder, l2_normalize
+from backend.rag.embeddings import (
+    DeterministicHashEmbedder,
+    GeminiEmbeddingProvider,
+    format_pgvector,
+    l2_normalize,
+)
 from backend.rag.ingest import ingest_policies, load_policy_chunks
 from backend.rag.retriever import PolicyRetriever, RetrievedChunk, fuse_rrf_scores
 from db.apply_migrations import apply_migrations
@@ -217,3 +226,88 @@ def test_citation_verifier_accepts_valid_and_rejects_fabricated_citations() -> N
     abstain_ok = verify_citations([], retrieved, is_abstaining=True)
     assert abstain_ok.is_valid is True
     assert abstain_ok.requires_abstention is True
+
+
+def test_retriever_filters_by_language(offline_retriever: PolicyRetriever) -> None:
+    """CTEs must filter by both tenant_id and language so bilingual tenants never mix languages."""
+    temp_chunk_id = "POL-MX-LANGTEST-01#c1"
+    embedder = DeterministicHashEmbedder()
+    vec = format_pgvector(
+        embedder.embed_documents(["LANGFILTER_UNIQUE_EN_SENTINEL warranty"])[0]
+    )
+
+    with psycopg.connect(ADMIN_URL) as conn:
+        with conn.transaction(), conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO policy_chunks (
+                    chunk_id, document_id, tenant_id, language, title, section, content, embedding
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
+                ON CONFLICT (chunk_id) DO NOTHING
+                """,
+                (
+                    temp_chunk_id,
+                    "POL-MX-LANGTEST-01",
+                    "tenant_mx",
+                    "en-US",
+                    "English Policy for MX Tenant",
+                    "Language Isolation",
+                    "LANGFILTER_UNIQUE_EN_SENTINEL applies exclusively to en-US requests.",
+                    vec,
+                ),
+            )
+
+    try:
+        es_hybrid = offline_retriever.search_hybrid_rrf(
+            tenant_id="tenant_mx",
+            language="es-MX",
+            query="LANGFILTER_UNIQUE_EN_SENTINEL",
+            top_k=5,
+        )
+        assert all(c.language == "es-MX" for c in es_hybrid.chunks)
+        assert not any(c.chunk_id == temp_chunk_id for c in es_hybrid.chunks)
+
+        es_vec = offline_retriever.search_vector_baseline(
+            tenant_id="tenant_mx",
+            language="es-MX",
+            query="LANGFILTER_UNIQUE_EN_SENTINEL",
+            top_k=5,
+        )
+        assert all(c.language == "es-MX" for c in es_vec.chunks)
+        assert not any(c.chunk_id == temp_chunk_id for c in es_vec.chunks)
+
+        en_hybrid = offline_retriever.search_hybrid_rrf(
+            tenant_id="tenant_mx",
+            language="en-US",
+            query="LANGFILTER_UNIQUE_EN_SENTINEL",
+            top_k=5,
+        )
+        assert en_hybrid.chunks
+        assert en_hybrid.chunks[0].chunk_id == temp_chunk_id
+    finally:
+        with psycopg.connect(ADMIN_URL) as conn:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute("DELETE FROM policy_chunks WHERE chunk_id = %s", (temp_chunk_id,))
+
+
+def test_embeddings_cache_atomic_concurrent_writes(tmp_path: Path) -> None:
+    """Concurrent atomic cache flushes under `_cache_lock` must never corrupt JSON."""
+    cache_file = tmp_path / "embeddings_cache.json"
+    provider = object.__new__(GeminiEmbeddingProvider)
+    provider._cache_path = cache_file
+    provider._cache_lock = threading.Lock()
+    provider._cache = {}
+
+    def _worker(idx: int) -> None:
+        for step in range(10):
+            with provider._cache_lock:
+                provider._cache[f"k-{idx}-{step}"] = [float(idx), float(step)]
+                provider._save_cache_locked()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_worker, range(8)))
+
+    parsed = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert len(parsed) == 80
+    assert parsed["k-7-9"] == [7.0, 9.0]

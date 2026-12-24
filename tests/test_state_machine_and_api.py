@@ -39,6 +39,8 @@ ADMIN_URL = os.environ.get(
     "postgresql://postgres:postgres@localhost:5432/resolveguard",
 )
 TEST_HMAC_SECRET = "week3-test-hmac-secret-resolveguard"
+TEST_OPERATOR_KEY = "week3-test-operator-key-resolveguard"
+OPERATOR_HEADERS = {"X-Operator-Api-Key": TEST_OPERATOR_KEY}
 
 
 def _cleanup_tickets(ticket_ids: list[str]) -> None:
@@ -56,6 +58,7 @@ def _cleanup_tickets(ticket_ids: list[str]) -> None:
                     "DELETE FROM mcp_audit_logs WHERE trace_id = ANY(%s::uuid[])",
                     (trace_ids,),
                 )
+            cur.execute("DELETE FROM executed_actions WHERE ticket_id = ANY(%s)", (ticket_ids,))
             cur.execute("DELETE FROM hitl_approvals WHERE ticket_id = ANY(%s)", (ticket_ids,))
             cur.execute(
                 "DELETE FROM ticket_state_transitions WHERE ticket_id = ANY(%s)",
@@ -92,13 +95,24 @@ def week3_env() -> Iterator[list[str]]:
                         )
 
 
-def _build_test_app(llm: DeterministicMockLLMProvider | None = None):
+def _build_test_app(
+    llm: DeterministicMockLLMProvider | None = None,
+    *,
+    enable_rate_limit: bool = False,
+    rate_limit_per_ip_hour: int = 5,
+    trust_proxy_headers: bool = False,
+    max_ticket_chars: int = 1000,
+):
     return create_api_app(
         admin_dsn=ADMIN_URL,
         mcp_settings=SafePGSettings(mcp_internal_hmac_secret=TEST_HMAC_SECRET),
         llm_provider=llm or DeterministicMockLLMProvider(),
         embedding_provider=DeterministicHashEmbedder(),
-        enable_rate_limit=False,
+        operator_api_key=TEST_OPERATOR_KEY,
+        enable_rate_limit=enable_rate_limit,
+        rate_limit_per_ip_hour=rate_limit_per_ip_hour,
+        trust_proxy_headers=trust_proxy_headers,
+        max_ticket_chars=max_ticket_chars,
         retriever_min_vector_score=0.18,
         retriever_min_fts_score=0.02,
     )
@@ -130,8 +144,13 @@ async def test_auto_reply_shipping_delay_completes_with_citations_and_mcp_audit(
             assert data["state"] == "COMPLETED"
             assert data["escalation_reason"] is None
             assert data["hitl_approval"] is None
+            assert data["executed_action"] is not None
+            assert data["executed_action"]["action_type"] == "send_grounded_auto_reply"
+            assert data["executed_action"]["status"] == "EXECUTED"
             assert len(data["verified_citations"]) >= 1
             assert len(data["mcp_audit_logs"]) >= 1
+            assert len(data["retrieved_chunks"]) >= 1
+            assert len(data["mcp_tool_calls"]) >= 1
 
             states = [t["to_state"] for t in data["transitions"]]
             assert states == [
@@ -144,10 +163,18 @@ async def test_auto_reply_shipping_delay_completes_with_citations_and_mcp_audit(
                 "COMPLETED",
             ]
 
-            # Verify GET /api/v1/tickets/{ticket_id} returns persisted trace
+            # Verify GET /api/v1/tickets/{ticket_id} returns persisted trace AND evidence artifacts
             fetched = await client.get(f"/api/v1/tickets/{data['ticket_id']}")
             assert fetched.status_code == 200
-            assert fetched.json()["trace_id"] == data["trace_id"]
+            fetched_body = fetched.json()
+            assert fetched_body["trace_id"] == data["trace_id"]
+            assert len(fetched_body["retrieved_chunks"]) == len(data["retrieved_chunks"])
+            assert len(fetched_body["mcp_tool_calls"]) == len(data["mcp_tool_calls"])
+            assert fetched_body["token_usage"]["total_tokens"] > 0
+            assert (
+                fetched_body["executed_action"]["action_id"]
+                == data["executed_action"]["action_id"]
+            )
 
 
 async def test_pod_scenario_pauses_in_hitl_and_approves_with_double_idempotency(
@@ -182,10 +209,14 @@ async def test_pod_scenario_pauses_in_hitl_and_approves_with_double_idempotency(
             assert created["escalation_reason"] == "high_risk_refund"
             assert created["hitl_approval"]["decision"] == "PENDING"
             assert created["hitl_approval"]["action_type"] == "pod_claim_and_review"
+            assert created["executed_action"] is None
+            assert len(created["retrieved_chunks"]) >= 1
+            assert len(created["mcp_tool_calls"]) >= 1
 
-            # Appears in pending HITL queue
+            # Appears in pending HITL queue (authenticated operator)
             pending_res = await client.get(
                 "/api/v1/hitl/pending",
+                headers=OPERATOR_HEADERS,
                 params={"tenant_id": "tenant_mx"},
             )
             assert pending_res.status_code == 200
@@ -195,7 +226,7 @@ async def test_pod_scenario_pauses_in_hitl_and_approves_with_double_idempotency(
             hitl_key = f"hitl-approve-{uuid4().hex}"
             approve_1 = await client.post(
                 f"/api/v1/hitl/{ticket_id}/decision",
-                headers={"Idempotency-Key": hitl_key},
+                headers={**OPERATOR_HEADERS, "Idempotency-Key": hitl_key},
                 json={
                     "decision": "APPROVED",
                     "operator_id": "supervisor_ana_ops",
@@ -207,13 +238,19 @@ async def test_pod_scenario_pauses_in_hitl_and_approves_with_double_idempotency(
             assert a1["state"] == "COMPLETED"
             assert a1["replayed_from_idempotency"] is False
             assert a1["hitl_approval"]["decision"] == "APPROVED"
+            assert a1["executed_action"] is not None
+            assert a1["executed_action"]["action_type"] == "pod_claim_and_review"
+            assert a1["executed_action"]["approved_by"] == "supervisor_ana_ops"
+            # Evidence MUST NOT vanish after HITL decision in Live Mode
+            assert len(a1["retrieved_chunks"]) == len(created["retrieved_chunks"])
+            assert len(a1["mcp_tool_calls"]) == len(created["mcp_tool_calls"])
             states_1 = [t["to_state"] for t in a1["transitions"]]
             assert states_1[-3:] == ["APPROVED", "EXECUTING_ACTION", "COMPLETED"]
 
             # Double-click replay with same Idempotency-Key -> NO second EXECUTING_ACTION
             approve_2 = await client.post(
                 f"/api/v1/hitl/{ticket_id}/decision",
-                headers={"Idempotency-Key": hitl_key},
+                headers={**OPERATOR_HEADERS, "Idempotency-Key": hitl_key},
                 json={
                     "decision": "APPROVED",
                     "operator_id": "supervisor_ana_ops",
@@ -224,10 +261,20 @@ async def test_pod_scenario_pauses_in_hitl_and_approves_with_double_idempotency(
             a2 = approve_2.json()
             assert a2["replayed_from_idempotency"] is True
             assert len(a2["transitions"]) == len(a1["transitions"])
+            assert a2["executed_action"]["action_id"] == a1["executed_action"]["action_id"]
+
+            # Verify exactly 1 real row exists in PostgreSQL `executed_actions` ledger
+            with psycopg.connect(ADMIN_URL) as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT count(*) FROM executed_actions WHERE ticket_id = %s",
+                    (ticket_id,),
+                )
+                assert cur.fetchone()[0] == 1
 
             # Conflicting REJECTED after APPROVED -> 409 Conflict
             conflict = await client.post(
                 f"/api/v1/hitl/{ticket_id}/decision",
+                headers=OPERATOR_HEADERS,
                 json={"decision": "REJECTED", "operator_id": "supervisor_ana_ops"},
             )
             assert conflict.status_code == 409
@@ -256,6 +303,7 @@ async def test_hitl_rejection_skips_executing_action(week3_env: list[str]) -> No
 
             rej = await client.post(
                 f"/api/v1/hitl/{ticket_id}/decision",
+                headers=OPERATOR_HEADERS,
                 json={
                     "decision": "REJECTED",
                     "operator_id": "supervisor_mx",
@@ -266,6 +314,8 @@ async def test_hitl_rejection_skips_executing_action(week3_env: list[str]) -> No
             rej_data = rej.json()
             assert rej_data["state"] == "COMPLETED"
             assert rej_data["hitl_approval"]["decision"] == "REJECTED"
+            assert rej_data["executed_action"] is None
+            assert len(rej_data["retrieved_chunks"]) >= 1
             states = [t["to_state"] for t in rej_data["transitions"]]
             assert "EXECUTING_ACTION" not in states
             assert states[-2:] == ["REJECTED", "COMPLETED"]
@@ -470,7 +520,8 @@ async def test_resilience_transitions_to_failed_when_retries_exhausted(
             assert data["transitions"][-1]["to_state"] == "FAILED"
 
 
-async def test_internal_mcp_mount_blocks_direct_unauthenticated_calls() -> None:
+async def test_public_api_does_not_mount_internal_mcp() -> None:
+    """SafePG-MCP runs strictly in-process over ASGI and is NOT mounted on public HTTP paths."""
     app = _build_test_app()
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -483,4 +534,163 @@ async def test_internal_mcp_mount_blocks_direct_unauthenticated_calls() -> None:
                 },
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             )
-            assert res.status_code == 401
+            assert res.status_code == 404
+
+
+async def test_hitl_endpoints_require_valid_operator_api_key(week3_env: list[str]) -> None:
+    """HITL queue & decision endpoints must return 401 when unauthenticated and 403 on bad key."""
+    app = _build_test_app()
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            create_res = await client.post(
+                "/api/v1/tickets",
+                json={
+                    "tenant_id": "tenant_mx",
+                    "customer_id": "CUST-MX-01",
+                    "order_id": "ORD-MX-1001",
+                    "language": "es-MX",
+                    "subject": "Reembolso auth check",
+                    "body": "Quiero solicitar devolución y reembolso de ORD-MX-1001.",
+                },
+            )
+            assert create_res.status_code == 201
+            ticket_id = create_res.json()["ticket_id"]
+            week3_env.append(ticket_id)
+
+            # 1. Missing credentials -> 401
+            assert (await client.get("/api/v1/hitl/pending")).status_code == 401
+            assert (
+                await client.post(
+                    f"/api/v1/hitl/{ticket_id}/decision",
+                    json={"decision": "APPROVED", "operator_id": "attacker"},
+                )
+            ).status_code == 401
+
+            # 2. Invalid credentials -> 403
+            bad_headers = {"X-Operator-Api-Key": "wrong-key"}
+            assert (
+                await client.get("/api/v1/hitl/pending", headers=bad_headers)
+            ).status_code == 403
+            assert (
+                await client.post(
+                    f"/api/v1/hitl/{ticket_id}/decision",
+                    headers=bad_headers,
+                    json={"decision": "APPROVED", "operator_id": "attacker"},
+                )
+            ).status_code == 403
+
+            # 3. Valid X-Operator-Api-Key on queue -> 200
+            ok_queue = await client.get("/api/v1/hitl/pending", headers=OPERATOR_HEADERS)
+            assert ok_queue.status_code == 200
+
+            # 4. Valid Authorization: Bearer <key> on decision -> 200
+            ok_decision = await client.post(
+                f"/api/v1/hitl/{ticket_id}/decision",
+                headers={"Authorization": f"Bearer {TEST_OPERATOR_KEY}"},
+                json={"decision": "APPROVED", "operator_id": "supervisor_bearer"},
+            )
+            assert ok_decision.status_code == 200
+            assert ok_decision.json()["state"] == "COMPLETED"
+
+
+async def test_rate_limiter_respects_proxy_ip_and_skips_idempotent_replays(
+    week3_env: list[str],
+) -> None:
+    """Proxy-aware limiter isolates X-Forwarded-For IPs and skips quota on idempotent replays."""
+    app = _build_test_app(
+        enable_rate_limit=True,
+        rate_limit_per_ip_hour=1,
+        trust_proxy_headers=True,
+    )
+    idem_key = f"rl-idem-{uuid4().hex}"
+    payload = {
+        "tenant_id": "tenant_mx",
+        "customer_id": "CUST-MX-01",
+        "order_id": "ORD-MX-1002",
+        "language": "es-MX",
+        "subject": "Retraso DHL",
+        "body": "Mi guía de DHL Express MX para ORD-MX-1002 lleva 4 días sin moverse.",
+    }
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # First call from IP A consumes IP A's 1/hour quota
+            r1 = await client.post(
+                "/api/v1/tickets",
+                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1", "Idempotency-Key": idem_key},
+                json=payload,
+            )
+            assert r1.status_code == 201
+            week3_env.append(r1.json()["ticket_id"])
+
+            # Retry with the SAME Idempotency-Key from IP A MUST succeed (not 429!)
+            r1_replay = await client.post(
+                "/api/v1/tickets",
+                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1", "Idempotency-Key": idem_key},
+                json=payload,
+            )
+            assert r1_replay.status_code == 201
+            assert r1_replay.json()["replayed_from_idempotency"] is True
+
+            # New ticket from IP A hits 429 Too Many Requests
+            r2_blocked = await client.post(
+                "/api/v1/tickets",
+                headers={
+                    "X-Forwarded-For": "203.0.113.10, 10.0.0.1",
+                    "Idempotency-Key": f"rl-other-{uuid4().hex}",
+                },
+                json=payload,
+            )
+            assert r2_blocked.status_code == 429
+
+            # Separate client IP B behind the same proxy still gets its own quota
+            r3_other_ip = await client.post(
+                "/api/v1/tickets",
+                headers={
+                    "X-Forwarded-For": "198.51.100.77, 10.0.0.1",
+                    "Idempotency-Key": f"rl-ipb-{uuid4().hex}",
+                },
+                json=payload,
+            )
+            assert r3_other_ip.status_code == 201
+            week3_env.append(r3_other_ip.json()["ticket_id"])
+
+
+async def test_max_ticket_chars_enforced_from_config() -> None:
+    """MAX_TICKET_CHARS runtime setting must reject oversized ticket bodies with HTTP 422."""
+    app = _build_test_app(max_ticket_chars=50)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.post(
+                "/api/v1/tickets",
+                json={
+                    "tenant_id": "tenant_mx",
+                    "customer_id": "CUST-MX-01",
+                    "language": "es-MX",
+                    "subject": "Demasiado largo",
+                    "body": "A" * 80,
+                },
+            )
+            assert res.status_code == 422
+            assert "MAX_TICKET_CHARS" in res.json()["detail"]
+
+
+def test_db_retry_recovers_from_transient_ssl_disconnect() -> None:
+    """`run_with_db_retry` transparently recovers from Neon idle SSL socket drops."""
+    from db.pool import run_with_db_retry
+
+    attempts = 0
+
+    def _flaky_op() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise psycopg.OperationalError(
+                "consuming input failed: SSL connection has been closed unexpectedly"
+            )
+        return "recovered"
+
+    assert run_with_db_retry(_flaky_op) == "recovered"
+    assert attempts == 2

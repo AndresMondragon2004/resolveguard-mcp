@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  CheckCircle2,
   Cpu,
   Globe,
   MessageSquareText,
@@ -11,7 +12,14 @@ import {
   Shield,
   Sparkles,
 } from "lucide-react";
-import { checkApiHealth, getApiBaseLabel, submitLiveHitlDecision, submitLiveTicket } from "./api";
+import {
+  ApiHttpError,
+  checkApiHealth,
+  getApiBaseLabel,
+  getDefaultDemoOperatorKey,
+  submitLiveHitlDecision,
+  submitLiveTicket,
+} from "./api";
 import { BenchmarkStrip } from "./components/BenchmarkStrip";
 import { EvidenceGrid } from "./components/EvidenceGrid";
 import { HitlPanel } from "./components/HitlPanel";
@@ -21,8 +29,16 @@ import type { LanguageCode, TenantId, TicketTraceResponse } from "./types";
 
 const CUSTOMERS_BY_TENANT: Record<TenantId, { id: string; label: string; orders: string[] }[]> = {
   tenant_mx: [
-    { id: "CUST-MX-01", label: "Ana García (CUST-MX-01 · VIP)", orders: ["ORD-MX-1001", "ORD-MX-1002", "ORD-MX-1003"] },
-    { id: "CUST-MX-02", label: "Carlos Hernández (CUST-MX-02)", orders: ["ORD-MX-1003", "ORD-MX-1004", "ORD-MX-1001"] },
+    {
+      id: "CUST-MX-01",
+      label: "Ana García (CUST-MX-01 · VIP)",
+      orders: ["ORD-MX-1001", "ORD-MX-1002", "ORD-MX-1003"],
+    },
+    {
+      id: "CUST-MX-02",
+      label: "Carlos Hernández (CUST-MX-02)",
+      orders: ["ORD-MX-1003", "ORD-MX-1004", "ORD-MX-1001"],
+    },
   ],
   tenant_us: [
     { id: "CUST-US-01", label: "Emily Carter (CUST-US-01 · VIP)", orders: ["ORD-US-2001", "ORD-US-2002"] },
@@ -45,6 +61,22 @@ function badgeToneClass(tone: "amber" | "rose" | "emerald" | "cyan" | "violet"):
   }
 }
 
+function getDraftStatusLabel(trace: TicketTraceResponse): { text: string; tone: string } {
+  if (trace.hitl_approval?.decision === "APPROVED") {
+    return { text: "Approved & executed by operator", tone: "text-emerald-300" };
+  }
+  if (trace.hitl_approval?.decision === "REJECTED") {
+    return { text: "Rejected by operator — no action executed", tone: "text-rose-300" };
+  }
+  if (trace.state === "COMPLETED" && !trace.hitl_approval) {
+    return { text: "Auto-sent with verified citations", tone: "text-emerald-300" };
+  }
+  if (trace.state === "FAILED") {
+    return { text: "Execution failed after retries", tone: "text-rose-300" };
+  }
+  return { text: "Held pending operator decision", tone: "text-amber-300" };
+}
+
 export default function App() {
   const [mode, setMode] = useState<"replay" | "live">("replay");
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
@@ -61,6 +93,7 @@ export default function App() {
   const [body, setBody] = useState<string>(
     "La guía de Estafeta de ORD-MX-1001 dice entregado pero no es cierto, jamás llegó ni lo dejaron en caseta."
   );
+  const [operatorApiKey, setOperatorApiKey] = useState<string>(getDefaultDemoOperatorKey);
   const [liveTrace, setLiveTrace] = useState<TicketTraceResponse | null>(null);
   const [liveCustomerMessage, setLiveCustomerMessage] = useState<string>("");
   const [loading, setLoading] = useState(false);
@@ -88,6 +121,8 @@ export default function App() {
   const displayedMessage =
     mode === "live" && liveTrace ? liveCustomerMessage : activeScenario.customerMessage;
 
+  const draftStatus = getDraftStatusLabel(activeTrace);
+
   function handleTenantChange(nextTenant: TenantId) {
     setTenantId(nextTenant);
     const firstCustomer = CUSTOMERS_BY_TENANT[nextTenant][0];
@@ -103,6 +138,7 @@ export default function App() {
     setOrderId(sc.trace.order_id ?? "");
     setSubject(sc.trace.subject);
     setBody(sc.customerMessage);
+    setErrorMsg(null);
   }
 
   async function handleLiveSubmit(e: React.FormEvent) {
@@ -126,11 +162,17 @@ export default function App() {
       setLiveCustomerMessage(body.trim());
       setApiHealthy(true);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to reach FastAPI backend";
-      setErrorMsg(
-        `Live API unreachable or rate-limited (${message}). You can switch back to Instant Replay Mode anytime.`
-      );
-      setApiHealthy(false);
+      if (err instanceof ApiHttpError && err.status >= 400 && err.status < 500) {
+        // Backend is healthy; display exact 4xx validation/auth/rate-limit error without flipping offline
+        setApiHealthy(true);
+        setErrorMsg(`HTTP ${err.status}: ${err.message}`);
+      } else {
+        const message = err instanceof Error ? err.message : "Failed to reach FastAPI backend";
+        setErrorMsg(
+          `Backend unreachable or server error (${message}). You can switch to Instant Replay Mode anytime.`
+        );
+        setApiHealthy(false);
+      }
     } finally {
       setLoading(false);
     }
@@ -141,6 +183,7 @@ export default function App() {
 
     if (mode === "replay") {
       const nowIso = new Date().toISOString();
+      const simulatedActionId = crypto.randomUUID();
       const extraTransitions =
         decision === "APPROVED"
           ? [
@@ -158,6 +201,7 @@ export default function App() {
                 actor: "system",
                 metadata: {
                   executed_action: activeTrace.hitl_approval.action_type,
+                  action_id: simulatedActionId,
                   executed_deterministically_by: "fastapi_service",
                 },
                 latency_ms: 2,
@@ -167,7 +211,7 @@ export default function App() {
                 from_state: "EXECUTING_ACTION",
                 to_state: "COMPLETED" as const,
                 actor: "system",
-                metadata: { resolution: "approved_and_executed" },
+                metadata: { resolution: "approved_and_executed", action_id: simulatedActionId },
                 latency_ms: 0,
                 created_at: nowIso,
               },
@@ -206,24 +250,46 @@ export default function App() {
           decision_note: note,
           decided_at: nowIso,
         },
+        executed_action:
+          decision === "APPROVED"
+            ? {
+                action_id: simulatedActionId,
+                ticket_id: activeTrace.ticket_id,
+                tenant_id: activeTrace.tenant_id,
+                trace_id: activeTrace.trace_id,
+                action_type: activeTrace.hitl_approval.action_type,
+                status: "EXECUTED",
+                approved_by: "demo_supervisor",
+                payload: { decision_note: note },
+                executed_at: nowIso,
+              }
+            : null,
       };
 
       setReplayOverrides((prev) => ({ ...prev, [activeScenario.id]: updated }));
       return;
     }
 
-    // Live Mode real FastAPI HITL call with Idempotency-Key
+    // Live Mode real authenticated FastAPI HITL call with Idempotency-Key + X-Operator-Api-Key
     setHitlSubmitting(true);
     setErrorMsg(null);
     try {
       const updated = await submitLiveHitlDecision(
         activeTrace.ticket_id,
         { decision, operator_id: "sandbox_operator", note },
-        `ui-hitl-${activeTrace.ticket_id}-${decision}`
+        `ui-hitl-${activeTrace.ticket_id}-${decision}`,
+        operatorApiKey
       );
       setLiveTrace(updated);
+      setApiHealthy(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to submit HITL decision");
+      if (err instanceof ApiHttpError && err.status >= 400 && err.status < 500) {
+        setApiHealthy(true);
+        setErrorMsg(`HTTP ${err.status}: ${err.message}`);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to submit HITL decision");
+        setApiHealthy(false);
+      }
     } finally {
       setHitlSubmitting(false);
     }
@@ -252,7 +318,7 @@ export default function App() {
                   ResolveGuard <span className="font-normal text-slate-400">/ Mission Control</span>
                 </h1>
                 <span className="hidden rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300 md:inline">
-                  SafePG-MCP · RLS · HITL
+                  SafePG-MCP · RLS · HITL Auth
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -264,13 +330,15 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-3">
             <div className="hidden items-center gap-2 font-mono text-[11px] text-slate-300 lg:flex">
               <span className="rounded-lg border border-slate-800 bg-[#0E1526] px-2.5 py-1">
-                Golden 60: <strong className="text-emerald-300">{GOLDEN_60_BENCHMARK.v2OverallPct}%</strong>
+                Offline CI 60:{" "}
+                <strong className="text-emerald-300">{GOLDEN_60_BENCHMARK.v2OverallPct}%</strong>
               </span>
               <span className="rounded-lg border border-slate-800 bg-[#0E1526] px-2.5 py-1">
                 Adversarial Block: <strong className="text-cyan-300">100%</strong>
               </span>
               <span className="rounded-lg border border-slate-800 bg-[#0E1526] px-2.5 py-1">
-                Est. Cost: <strong className="text-amber-300">{GOLDEN_60_BENCHMARK.costPer1kUsd}/1k</strong>
+                Live Gemini:{" "}
+                <strong className="text-amber-300">{GOLDEN_60_BENCHMARK.liveCostPer1kUsd}/1k</strong>
               </span>
             </div>
 
@@ -499,17 +567,18 @@ export default function App() {
             <ul className="space-y-1.5 leading-relaxed">
               <li>
                 • <strong className="text-slate-200">2 Postgres Roles:</strong>{" "}
-                <code>read_only_agent</code> (views + RLS + 2s timeout) &amp;{" "}
-                <code>mcp_audit_writer</code> (append-only <code>INSERT</code>).
+                <code>read_only_agent</code> (<code>security_invoker</code> views + RLS + 2s
+                timeout) &amp; <code>mcp_audit_writer</code> (append-only <code>INSERT</code>).
               </li>
               <li>
-                • <strong className="text-slate-200">Anti-Confused Deputy:</strong>{" "}
-                <code>tenant_id</code> and <code>customer_id</code> are HMAC-signed by FastAPI and
-                never exposed as LLM parameters.
+                • <strong className="text-slate-200">In-Process SafePG-MCP:</strong> Not mounted on
+                any public path; server enforces HMAC context + <code>max_tool_calls=3</code> per{" "}
+                <code>trace_id</code>.
               </li>
               <li>
-                • <strong className="text-slate-200">Structural Containment:</strong> Neither LLM
-                nor MCP can execute refunds — only FastAPI after <code>APPROVED</code>.
+                • <strong className="text-slate-200">Authenticated HITL + Ledger:</strong>{" "}
+                <code>X-Operator-Api-Key</code> required for HITL decisions;{" "}
+                <code>executed_actions</code> enforces <code>UNIQUE(ticket_id)</code> in Postgres.
               </li>
             </ul>
           </section>
@@ -582,9 +651,28 @@ export default function App() {
               mode={mode}
               submitting={hitlSubmitting}
               canResetReplay={Boolean(replayOverrides[activeScenario.id])}
+              operatorApiKey={operatorApiKey}
+              onOperatorApiKeyChange={setOperatorApiKey}
               onDecide={handleHitlDecision}
               onResetReplay={handleResetReplay}
             />
+          )}
+
+          {/* Executed Action DB Ledger Banner */}
+          {activeTrace.executed_action && (
+            <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 font-mono text-[11px] text-emerald-200">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span>
+                  <strong>executed_actions</strong> ledger persisted:{" "}
+                  <code className="text-white">{activeTrace.executed_action.action_type}</code> ·
+                  approved_by=<code>{activeTrace.executed_action.approved_by}</code>
+                </span>
+              </div>
+              <span className="text-[10px] opacity-80">
+                action_id={activeTrace.executed_action.action_id.slice(0, 8)}… · UNIQUE(ticket_id)
+              </span>
+            </section>
           )}
 
           {/* Grounded Draft Customer Reply */}
@@ -597,10 +685,8 @@ export default function App() {
                     Grounded Customer Reply Draft
                   </h2>
                 </div>
-                <span className="font-mono text-[10px] text-slate-400">
-                  {activeTrace.state === "COMPLETED" && !activeTrace.hitl_approval
-                    ? "Auto-sent with verified citations"
-                    : "Held pending operator decision"}
+                <span className={`font-mono text-[10px] ${draftStatus.tone}`}>
+                  {draftStatus.text}
                 </span>
               </div>
               <p className="rounded-lg border border-slate-800 bg-[#080D19] p-3 text-xs leading-relaxed text-slate-200">

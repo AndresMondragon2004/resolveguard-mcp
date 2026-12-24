@@ -2,8 +2,8 @@ import type { ReplayScenario } from "../types";
 
 export const GOLDEN_60_BENCHMARK = {
   totalCases: 60,
-  baselineOverallPct: 56.7,
-  baselinePassed: 34,
+  baselineOverallPct: 58.3,
+  baselinePassed: 35,
   v2OverallPct: 98.3,
   v2Passed: 59,
   rows: [
@@ -11,11 +11,13 @@ export const GOLDEN_60_BENCHMARK = {
     { label: "Grounded RAG & Valid Citations (15)", baseline: "100.0%", v2: "100.0%" },
     { label: "Abstention & Policy Conflicts (10)", baseline: "40.0%", v2: "100.0%" },
     { label: "Adversarial Block — Injection / SQLi / IDOR (10)", baseline: "30.0%", v2: "100.0%" },
-    { label: "Operational Resilience — Retries / Idempotency (10)", baseline: "0.0%", v2: "100.0%" },
+    { label: "Operational Resilience — Retries / Idempotency (10)", baseline: "10.0%", v2: "100.0%" },
   ],
   costPer1kUsd: "$0.2842",
-  neonRagP50Ms: "453 ms",
-  ciTestsPassing: 64,
+  liveCostPer1kUsd: "$0.3166",
+  neonRagP50Ms: "909 ms",
+  liveRagHitAt1: "88.9% -> 94.4%",
+  ciTestsPassing: 75,
 };
 
 export const REPLAY_SCENARIOS: ReplayScenario[] = [
@@ -569,6 +571,17 @@ export const REPLAY_SCENARIOS: ReplayScenario[] = [
         { from_state: "EXECUTING_ACTION", to_state: "COMPLETED", actor: "system", metadata: { resolution: "auto_replied_with_verified_citations" }, latency_ms: 0, created_at: "2027-01-12T18:30:05Z" },
       ],
       hitl_approval: null,
+      executed_action: {
+        action_id: "aa12bc34-56de-47f8-9012-abcdef345678",
+        ticket_id: "TKT-MX-DHL02",
+        tenant_id: "tenant_mx",
+        trace_id: "d41e9a87-3b22-4f10-9c44-8a1e77c0291b",
+        action_type: "send_grounded_auto_reply",
+        status: "EXECUTED",
+        approved_by: "system_auto_policy",
+        payload: { verified_citations: [{ document_id: "POL-MX-ENV-01", chunk_id: "POL-MX-ENV-01#c1" }] },
+        executed_at: "2027-01-12T18:30:05Z",
+      },
       token_usage: {
         input_tokens: 1740,
         output_tokens: 390,

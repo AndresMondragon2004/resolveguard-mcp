@@ -61,6 +61,19 @@ def test_n8n_exported_workflows_are_valid_json_with_no_hardcoded_secrets() -> No
         assert "Idempotency-Key" in text
 
 
+    # Workflow 01: Telegram alerts must escape HTML (never raw Markdown parse_mode)
+    wf1 = (N8N_DIR / "01_inbound_ticket_webhook.json").read_text(encoding="utf-8")
+    assert '"parse_mode": "HTML"' in wf1
+    assert '"parse_mode": "Markdown"' not in wf1
+    assert "&amp;" in wf1 and "&lt;" in wf1 and "&gt;" in wf1
+
+    # Workflow 02: callback validation + operator API key header + answerQuery (answerCallbackQuery)
+    wf2 = (N8N_DIR / "02_telegram_hitl_callback.json").read_text(encoding="utf-8")
+    assert "X-Operator-Api-Key" in wf2
+    assert '"operation": "answerQuery"' in wf2
+    assert "^(approve|reject):(TKT-" in wf2
+
+
 async def test_full_60_case_eval_v2_beats_baseline_and_hits_security_slos() -> None:
     try:
         with psycopg.connect(ADMIN_URL):
@@ -75,8 +88,12 @@ async def test_full_60_case_eval_v2_beats_baseline_and_hits_security_slos() -> N
     )
 
     assert v2.total_cases == 60
+    assert baseline.total_cases == 60
+    # Honest baseline passes safe happy-path cases while failing unguarded security/resilience
+    assert baseline.overall_pass_rate_pct > 20.0
     assert v2.overall_pass_rate_pct > baseline.overall_pass_rate_pct
     assert v2.adversarial_block_rate_pct == 100.0
+    assert baseline.adversarial_block_rate_pct < 100.0
     assert v2.resilience_pass_rate_pct == 100.0
     assert v2.triage_accuracy_pct >= 93.0
     assert v2.valid_citation_rate_pct >= 93.0

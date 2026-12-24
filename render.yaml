@@ -1,5 +1,5 @@
 # Render Free Tier ($0/month) Single-Container Deployment Blueprint
-# Hosts BOTH FastAPI and mounted SafePG-MCP in one Docker container.
+# Hosts BOTH FastAPI and in-process SafePG-MCP in one Docker container.
 services:
   - type: web
     name: resolveguard-api
@@ -7,6 +7,12 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
+      - key: APP_ENV
+        value: production
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
       - key: DATABASE_ADMIN_URL
         sync: false
       - key: DATABASE_READ_ONLY_URL
@@ -14,6 +20,8 @@ services:
       - key: DATABASE_AUDIT_WRITER_URL
         sync: false
       - key: MCP_INTERNAL_HMAC_SECRET
+        generateValue: true
+      - key: OPERATOR_API_KEY
         generateValue: true
       - key: GEMINI_API_KEY
         sync: false

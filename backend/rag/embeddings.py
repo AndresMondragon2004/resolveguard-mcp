@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Protocol
@@ -75,6 +76,7 @@ class GeminiEmbeddingProvider:
         self._dim = output_dimensionality
         self._max_retries = max_retries
         self._cache_path = cache_path
+        self._cache_lock = threading.Lock()
         self._cache: dict[str, list[float]] = self._load_cache()
 
     def _load_cache(self) -> dict[str, list[float]]:
@@ -86,11 +88,17 @@ class GeminiEmbeddingProvider:
         except Exception:
             return {}
 
-    def _save_cache(self) -> None:
+    def _save_cache_locked(self) -> None:
+        """Atomically persist cache JSON (must be called while holding `_cache_lock`)."""
         if self._cache_path is None:
             return
         self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self._cache_path.write_text(json.dumps(self._cache), encoding="utf-8")
+        tmp_path = self._cache_path.with_suffix(
+            f".tmp.{os.getpid()}.{threading.get_ident()}"
+        )
+        payload = json.dumps(self._cache)
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, self._cache_path)
 
     def _cache_key(self, task_type: str, text: str) -> str:
         raw = f"{self._model}|{self._dim}|{task_type}|{text}"
@@ -135,37 +143,45 @@ class GeminiEmbeddingProvider:
         missing_indices: list[int] = []
         missing_texts: list[str] = []
 
-        for idx, text in enumerate(texts):
-            key = self._cache_key("RETRIEVAL_DOCUMENT", text)
-            if key in self._cache:
-                results[idx] = self._cache[key]
-            else:
-                missing_indices.append(idx)
-                missing_texts.append(text)
+        with self._cache_lock:
+            for idx, text in enumerate(texts):
+                key = self._cache_key("RETRIEVAL_DOCUMENT", text)
+                if key in self._cache:
+                    results[idx] = self._cache[key]
+                else:
+                    missing_indices.append(idx)
+                    missing_texts.append(text)
 
         if missing_texts:
             # Batch cleanly in chunks of 25 to stay well within API payload limits
             batch_size = 25
+            new_entries: list[tuple[int, str, list[float]]] = []
             for start in range(0, len(missing_texts), batch_size):
                 batch_texts = missing_texts[start : start + batch_size]
                 batch_indices = missing_indices[start : start + batch_size]
                 vectors = self._call_with_retry(batch_texts, "RETRIEVAL_DOCUMENT")
                 for idx, text, vec in zip(batch_indices, batch_texts, vectors, strict=True):
                     results[idx] = vec
+                    new_entries.append((idx, text, vec))
+            with self._cache_lock:
+                for _, text, vec in new_entries:
                     self._cache[self._cache_key("RETRIEVAL_DOCUMENT", text)] = vec
-            self._save_cache()
+                self._save_cache_locked()
 
         return [vec for vec in results if vec is not None]
 
     def embed_query(self, text: str) -> list[float]:
         """Embed one search query using `RETRIEVAL_QUERY` task type."""
         key = self._cache_key("RETRIEVAL_QUERY", text)
-        if key in self._cache:
-            return self._cache[key]
+        with self._cache_lock:
+            cached = self._cache.get(key)
+        if cached is not None:
+            return cached
 
         vec = self._call_with_retry([text], "RETRIEVAL_QUERY")[0]
-        self._cache[key] = vec
-        self._save_cache()
+        with self._cache_lock:
+            self._cache[key] = vec
+            self._save_cache_locked()
         return vec
 
 

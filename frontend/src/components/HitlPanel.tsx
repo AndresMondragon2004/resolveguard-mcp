@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Check, RotateCcw, ShieldAlert, UserCheck, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, KeyRound, RotateCcw, ShieldAlert, UserCheck, X } from "lucide-react";
 import type { EscalationReason, HITLApprovalRecord } from "../types";
 
 interface HitlPanelProps {
@@ -8,6 +8,8 @@ interface HitlPanelProps {
   mode: "replay" | "live";
   submitting: boolean;
   canResetReplay: boolean;
+  operatorApiKey: string;
+  onOperatorApiKeyChange: (value: string) => void;
   onDecide: (decision: "APPROVED" | "REJECTED", note: string) => void;
   onResetReplay: () => void;
 }
@@ -41,6 +43,8 @@ export function HitlPanel({
   mode,
   submitting,
   canResetReplay,
+  operatorApiKey,
+  onOperatorApiKeyChange,
   onDecide,
   onResetReplay,
 }: HitlPanelProps) {
@@ -49,7 +53,17 @@ export function HitlPanel({
     ? REASON_LABELS[escalationReason]
     : REASON_LABELS.high_risk_refund;
 
+  // Clear audit note whenever user switches ticket or resets a Replay scenario
+  useEffect(() => {
+    setNote("");
+  }, [hitl.ticket_id, hitl.decision]);
+
   const isPending = hitl.decision === "PENDING";
+
+  function handleResetClick() {
+    setNote("");
+    onResetReplay();
+  }
 
   return (
     <section className={`rounded-xl border p-4 ${meta.tone}`}>
@@ -77,7 +91,7 @@ export function HitlPanel({
         {mode === "replay" && canResetReplay && (
           <button
             type="button"
-            onClick={onResetReplay}
+            onClick={handleResetClick}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/30 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-black/50"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -87,33 +101,51 @@ export function HitlPanel({
       </div>
 
       {isPending ? (
-        <div className="mt-3 flex flex-col gap-2.5 border-t border-white/10 pt-3 sm:flex-row sm:items-center">
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Optional operator audit note (e.g., POD verified with Estafeta)..."
-            className="flex-1 rounded-lg border border-white/15 bg-black/30 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
-          />
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => onDecide("APPROVED", note || "Approved by Mission Control operator.")}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
-            >
-              <Check className="h-3.5 w-3.5" />
-              Approve &amp; Execute
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => onDecide("REJECTED", note || "Rejected — no financial action executed.")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/35 disabled:opacity-50"
-            >
-              <X className="h-3.5 w-3.5" />
-              Reject (Skip Action)
-            </button>
+        <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
+          {mode === "live" && (
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+              <label className="inline-flex items-center gap-1.5 font-mono text-[11px] opacity-90 sm:w-44">
+                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                X-Operator-Api-Key
+              </label>
+              <input
+                type="password"
+                value={operatorApiKey}
+                onChange={(e) => onOperatorApiKeyChange(e.target.value)}
+                placeholder="Required in Live Mode (leave empty to test 401 auth guard)"
+                className="flex-1 rounded-lg border border-white/15 bg-black/35 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Optional operator audit note (e.g., POD verified with Estafeta)..."
+              className="flex-1 rounded-lg border border-white/15 bg-black/30 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => onDecide("APPROVED", note || "Approved by Mission Control operator.")}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Approve &amp; Execute
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => onDecide("REJECTED", note || "Rejected — no financial action executed.")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/35 disabled:opacity-50"
+              >
+                <X className="h-3.5 w-3.5" />
+                Reject (Skip Action)
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -124,8 +156,8 @@ export function HitlPanel({
               {hitl.decision}
             </strong>
             {hitl.decision === "REJECTED"
-              ? " (EXECUTING_ACTION skipped deterministically)"
-              : " (Executed deterministically by FastAPI service)"}
+              ? " (EXECUTING_ACTION skipped — no row in executed_actions)"
+              : " (Persisted deterministically in executed_actions ledger)"}
           </span>
           {hitl.decision_note && <span className="opacity-80">&ldquo;{hitl.decision_note}&rdquo;</span>}
         </div>

@@ -12,7 +12,7 @@
       "name": "Inbound Support Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [220, 300]
+      "position": [200, 300]
     },
     {
       "parameters": {
@@ -22,7 +22,7 @@
       "name": "Normalize & Build Idempotency-Key",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [460, 300]
+      "position": [440, 300]
     },
     {
       "parameters": {
@@ -52,7 +52,7 @@
       "name": "Forward to FastAPI Orchestrator",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [720, 300]
+      "position": [680, 300]
     },
     {
       "parameters": {
@@ -70,12 +70,22 @@
       "name": "Needs Human Approval?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [980, 300]
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// HTML-escape all dynamic fields so underscores, brackets, or user text never cause Telegram 400 parse errors\nconst esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst d = $input.first().json;\nconst actionType = d.hitl_approval ? d.hitl_approval.action_type : 'manual_review';\nconst htmlMessage = [\n  '<b>ResolveGuard HITL Escalation</b>',\n  '',\n  `<b>Ticket:</b> <code>${esc(d.ticket_id)}</code>`,\n  `<b>Trace:</b> <code>${esc(d.trace_id)}</code>`,\n  `<b>Store:</b> <code>${esc(d.tenant_id)}</code> | <b>Priority:</b> <code>${esc(d.priority)}</code>`,\n  `<b>Reason:</b> <code>${esc(d.escalation_reason)}</code>`,\n  `<b>Action:</b> <code>${esc(actionType)}</code>`,\n  '',\n  '<b>Draft Reply:</b>',\n  esc((d.draft_customer_reply || '').slice(0, 1200))\n].join('\\n');\nreturn [{ json: { ...d, telegram_html_message: htmlMessage } }];"
+      },
+      "id": "format-safe-html",
+      "name": "Escape HTML for Telegram Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 200]
     },
     {
       "parameters": {
         "chatId": "={{ $env.TELEGRAM_OPERATOR_CHAT_ID }}",
-        "text": "=🚨 *ResolveGuard HITL Escalation*\n\n*Ticket:* `{{ $json.ticket_id }}`\n*Trace:* `{{ $json.trace_id }}`\n*Store:* `{{ $json.tenant_id }}` | *Priority:* `{{ $json.priority }}`\n*Reason:* `{{ $json.escalation_reason }}`\n*Action:* `{{ $json.hitl_approval ? $json.hitl_approval.action_type : 'manual_review' }}`\n\n*Draft Reply:*\n{{ $json.draft_customer_reply }}",
+        "text": "={{ $json.telegram_html_message }}",
         "replyMarkup": "inlineKeyboard",
         "inlineKeyboard": {
           "rows": [
@@ -100,14 +110,14 @@
           ]
         },
         "additionalFields": {
-          "parse_mode": "Markdown"
+          "parse_mode": "HTML"
         }
       },
       "id": "telegram-alert",
       "name": "Send Telegram HITL Alert",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1240, 200],
+      "position": [1400, 200],
       "credentials": {
         "telegramApi": {
           "id": "REPLACE_WITH_YOUR_TELEGRAM_CREDENTIAL_ID",
@@ -127,7 +137,7 @@
       "name": "Respond to Inbound Caller",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [1480, 300]
+      "position": [1640, 300]
     }
   ],
   "connections": {
@@ -148,8 +158,13 @@
     },
     "Needs Human Approval?": {
       "main": [
-        [{ "node": "Send Telegram HITL Alert", "type": "main", "index": 0 }],
+        [{ "node": "Escape HTML for Telegram Alert", "type": "main", "index": 0 }],
         [{ "node": "Respond to Inbound Caller", "type": "main", "index": 0 }]
+      ]
+    },
+    "Escape HTML for Telegram Alert": {
+      "main": [
+        [{ "node": "Send Telegram HITL Alert", "type": "main", "index": 0 }]
       ]
     },
     "Send Telegram HITL Alert": {

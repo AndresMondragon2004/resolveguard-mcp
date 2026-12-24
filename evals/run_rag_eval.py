@@ -151,7 +151,8 @@ def render_markdown_report(
         f"| **Document Recall@3** | {baseline_metrics.recall_at_3:.1f}% | "
         f"**{hybrid_metrics.recall_at_3:.1f}%** |",
         f"| **MRR@3** | {baseline_metrics.mrr_at_3:.3f} | **{hybrid_metrics.mrr_at_3:.3f}** |",
-        f"| **Abstention Accuracy (15 cases)** | {baseline_metrics.abstention_accuracy:.1f}% | "
+        f"| **Abstention Accuracy ({baseline_metrics.total_count} cases)** | "
+        f"{baseline_metrics.abstention_accuracy:.1f}% | "
         f"**{hybrid_metrics.abstention_accuracy:.1f}%** |",
         f"| **Retrieval Latency p50** | {baseline_metrics.p50_latency_ms:.0f} ms | "
         f"{hybrid_metrics.p50_latency_ms:.0f} ms |",

@@ -106,6 +106,7 @@ def test_transaction_local_tenant_does_not_leak_across_transactions() -> None:
         "SELECT body FROM tickets",
         "SELECT * FROM hitl_approvals",
         "SELECT * FROM mcp_audit_logs",
+        "SELECT * FROM executed_actions",
     ],
 )
 def test_read_only_agent_cannot_read_pii_or_sensitive_tables(blocked_query: str) -> None:
@@ -189,6 +190,7 @@ def test_audit_writer_is_strictly_append_only() -> None:
             "DELETE FROM mcp_audit_logs",
             "SELECT * FROM orders",
             "SELECT * FROM customers",
+            "SELECT * FROM executed_actions",
         ):
             with conn.cursor() as cur:
                 with pytest.raises(errors.InsufficientPrivilege):

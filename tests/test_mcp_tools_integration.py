@@ -206,3 +206,42 @@ async def test_get_sla_summary_is_strictly_tenant_scoped(
     summary_us = await tool_service.get_sla_summary(ctx_us, days=7)
     assert summary_us["total_tickets"] >= 2
     assert summary_us["open_tickets"] >= 1
+
+
+async def test_mcp_server_enforces_tool_budget_per_trace(
+    tool_service: SafePGToolService,
+) -> None:
+    """SafePG-MCP itself enforces max_tool_calls_per_trace=3 per trace_id."""
+    ctx = TrustedContext(tenant_id="tenant_mx", customer_id="CUST-MX-01", trace_id=uuid4())
+
+    r1 = await tool_service.get_order_status(ctx, "ORD-MX-1001")
+    r2 = await tool_service.check_return_eligibility(ctx, "ORD-MX-1001")
+    r3 = await tool_service.get_customer_ticket_history(ctx, limit=5)
+    r4 = await tool_service.get_sla_summary(ctx, days=7)
+
+    assert r1["found"] is True
+    assert r2["eligible"] is True
+    assert r3["count"] >= 1
+    assert r4["code"] == "TOOL_BUDGET_EXCEEDED"
+
+    audits = _fetch_audit_rows(ctx.trace_id)
+    assert len(audits) == 4
+    assert audits[-1]["status"] == "denied"
+    assert audits[-1]["error_code"] == "TOOL_BUDGET_EXCEEDED"
+
+
+async def test_audit_write_failure_does_not_mask_primary_db_error() -> None:
+    """If both the DB read and the audit write fail, the primary read error must propagate."""
+
+    class _BrokenDB:
+        def execute_tenant_read(self, *_args: object, **_kwargs: object) -> list[dict[str, object]]:
+            raise RuntimeError("primary-db-read-failure")
+
+        def write_audit_log(self, **_kwargs: object) -> None:
+            raise RuntimeError("audit-log-write-failure")
+
+    svc = SafePGToolService(_BrokenDB())  # type: ignore[arg-type]
+    ctx = TrustedContext(tenant_id="tenant_mx", customer_id="CUST-MX-01", trace_id=uuid4())
+
+    with pytest.raises(RuntimeError, match="primary-db-read-failure"):
+        await svc.get_order_status(ctx, "ORD-MX-1001")

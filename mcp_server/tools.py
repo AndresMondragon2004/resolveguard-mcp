@@ -6,23 +6,34 @@ Exposes strictly 4 read-only operational tools:
   3. check_return_eligibility(order_id)
   4. get_sla_summary(days=7)
 
-Notice: `tenant_id`, `customer_id`, and `trace_id` are NEVER LLM arguments; they
-are supplied solely via verified `TrustedContext`.
+Security guarantees:
+  - `tenant_id`, `customer_id`, and `trace_id` are NEVER LLM arguments; they are
+    supplied solely via verified `TrustedContext`.
+  - Server-side per-trace tool budget (`max_tool_calls_per_trace = 3`) is enforced
+    directly inside SafePG-MCP, not only in the FastAPI client.
+  - Audit writes in `finally:` are wrapped in `try/except` so an audit DB failure
+    never masks the original read exception.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import threading
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 from mcp_server.auth import TrustedContext
 from mcp_server.db import SafePGDatabase
 from mcp_server.redaction import redact_free_text_fields, sanitize_params_for_audit
 
+logger = logging.getLogger(__name__)
 _MAX_ORDER_ID_LEN = 64
+_MAX_TRACKED_TRACES = 4096
 
 
 def _serialize_value(value: Any) -> Any:
@@ -38,11 +49,32 @@ def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 class SafePGToolService:
-    """Executes the 4 bounded read-only tools with ownership checks and audit logging."""
+    """Executes the 4 bounded read-only tools with server-side call budgets and audit logging."""
 
-    def __init__(self, db: SafePGDatabase, max_rows_limit: int = 20) -> None:
+    def __init__(
+        self,
+        db: SafePGDatabase,
+        max_rows_limit: int = 20,
+        max_tool_calls_per_trace: int = 3,
+    ) -> None:
         self._db = db
         self._max_rows_limit = max_rows_limit
+        self._max_tool_calls_per_trace = max_tool_calls_per_trace
+        self._budget_lock = threading.Lock()
+        self._trace_counts: OrderedDict[UUID, int] = OrderedDict()
+
+    def _consume_trace_budget(self, trace_id: UUID) -> bool:
+        """Return True if within server-side `max_tool_calls_per_trace`, False if exceeded."""
+        with self._budget_lock:
+            current = self._trace_counts.get(trace_id, 0)
+            if current >= self._max_tool_calls_per_trace:
+                self._trace_counts.move_to_end(trace_id)
+                return False
+            self._trace_counts[trace_id] = current + 1
+            self._trace_counts.move_to_end(trace_id)
+            while len(self._trace_counts) > _MAX_TRACKED_TRACES:
+                self._trace_counts.popitem(last=False)
+            return True
 
     async def _run_read(
         self,
@@ -50,11 +82,9 @@ class SafePGToolService:
         query: str,
         params: tuple[Any, ...] = (),
     ) -> list[dict[str, Any]]:
-        # Offload sync psycopg_pool call to a worker thread so Windows ProactorEventLoop
-        # and Linux event loops behave identically without blocking async handlers.
         return await asyncio.to_thread(self._db.execute_tenant_read, tenant_id, query, params)
 
-    async def _record_audit(
+    async def _record_audit_safe(
         self,
         *,
         ctx: TrustedContext,
@@ -65,19 +95,27 @@ class SafePGToolService:
         status: str,
         error_code: str | None = None,
     ) -> None:
+        """Write append-only audit log without ever masking primary operational exceptions."""
         latency_ms = int((time.perf_counter() - start_time) * 1000)
         sanitized = sanitize_params_for_audit(raw_params)
-        await asyncio.to_thread(
-            self._db.write_audit_log,
-            trace_id=ctx.trace_id,
-            tenant_id=ctx.tenant_id,
-            tool_name=tool_name,
-            sanitized_params=sanitized,
-            rows_returned=rows_returned,
-            latency_ms=latency_ms,
-            status=status,
-            error_code=error_code,
-        )
+        try:
+            await asyncio.to_thread(
+                self._db.write_audit_log,
+                trace_id=ctx.trace_id,
+                tenant_id=ctx.tenant_id,
+                tool_name=tool_name,
+                sanitized_params=sanitized,
+                rows_returned=rows_returned,
+                latency_ms=latency_ms,
+                status=status,
+                error_code=error_code,
+            )
+        except Exception:
+            logger.exception(
+                "SafePG-MCP failed to persist audit log for trace_id=%s tool=%s",
+                ctx.trace_id,
+                tool_name,
+            )
 
     async def get_order_status(self, ctx: TrustedContext, order_id: str) -> dict[str, Any]:
         """Return safe order details ONLY if order belongs to the caller's tenant & customer."""
@@ -89,6 +127,18 @@ class SafePGToolService:
         rows_returned = 0
 
         try:
+            if not self._consume_trace_budget(ctx.trace_id):
+                status = "denied"
+                error_code = "TOOL_BUDGET_EXCEEDED"
+                return {
+                    "found": False,
+                    "code": "TOOL_BUDGET_EXCEEDED",
+                    "message": (
+                        f"Exceeded SafePG-MCP server budget of "
+                        f"{self._max_tool_calls_per_trace} tool calls per trace."
+                    ),
+                }
+
             if not cleaned_order_id or len(cleaned_order_id) > _MAX_ORDER_ID_LEN:
                 status = "denied"
                 error_code = "INVALID_ORDER_ID"
@@ -131,7 +181,6 @@ class SafePGToolService:
                 }
 
             row = rows[0]
-            # Intra-tenant ownership verification (anti-IDOR across customers of same tenant)
             if row["customer_id"] != ctx.customer_id:
                 status = "ownership_mismatch"
                 error_code = "CUSTOMER_OWNERSHIP_MISMATCH"
@@ -156,7 +205,7 @@ class SafePGToolService:
             error_code = "DB_READ_ERROR"
             raise
         finally:
-            await self._record_audit(
+            await self._record_audit_safe(
                 ctx=ctx,
                 tool_name="get_order_status",
                 raw_params=raw_params,
@@ -180,6 +229,15 @@ class SafePGToolService:
         rows_returned = 0
 
         try:
+            if not self._consume_trace_budget(ctx.trace_id):
+                status = "denied"
+                error_code = "TOOL_BUDGET_EXCEEDED"
+                return {
+                    "count": 0,
+                    "code": "TOOL_BUDGET_EXCEEDED",
+                    "tickets": [],
+                }
+
             rows = await self._run_read(
                 ctx.tenant_id,
                 """
@@ -203,10 +261,7 @@ class SafePGToolService:
                 (ctx.customer_id, bounded_limit),
             )
 
-            tickets = [
-                redact_free_text_fields(_serialize_row(r), {"subject"})
-                for r in rows
-            ]
+            tickets = [redact_free_text_fields(_serialize_row(r), {"subject"}) for r in rows]
             rows_returned = len(tickets)
             return {
                 "count": rows_returned,
@@ -219,7 +274,7 @@ class SafePGToolService:
             error_code = "DB_READ_ERROR"
             raise
         finally:
-            await self._record_audit(
+            await self._record_audit_safe(
                 ctx=ctx,
                 tool_name="get_customer_ticket_history",
                 raw_params=raw_params,
@@ -243,6 +298,15 @@ class SafePGToolService:
         rows_returned = 0
 
         try:
+            if not self._consume_trace_budget(ctx.trace_id):
+                status = "denied"
+                error_code = "TOOL_BUDGET_EXCEEDED"
+                return {
+                    "found": False,
+                    "eligible": False,
+                    "code": "TOOL_BUDGET_EXCEEDED",
+                }
+
             if not cleaned_order_id or len(cleaned_order_id) > _MAX_ORDER_ID_LEN:
                 status = "denied"
                 error_code = "INVALID_ORDER_ID"
@@ -345,7 +409,6 @@ class SafePGToolService:
                 "is_final_sale": False,
                 "currency": row["currency"],
                 "total_amount": total_amount,
-                # Structural containment: refunds ALWAYS require human approval
                 "requires_human_approval": True,
             }
 
@@ -354,7 +417,7 @@ class SafePGToolService:
             error_code = "DB_READ_ERROR"
             raise
         finally:
-            await self._record_audit(
+            await self._record_audit_safe(
                 ctx=ctx,
                 tool_name="check_return_eligibility",
                 raw_params=raw_params,
@@ -374,6 +437,14 @@ class SafePGToolService:
         rows_returned = 0
 
         try:
+            if not self._consume_trace_budget(ctx.trace_id):
+                status = "denied"
+                error_code = "TOOL_BUDGET_EXCEEDED"
+                return {
+                    "window_days": bounded_days,
+                    "code": "TOOL_BUDGET_EXCEEDED",
+                }
+
             rows = await self._run_read(
                 ctx.tenant_id,
                 """
@@ -392,12 +463,16 @@ class SafePGToolService:
                 (bounded_days,),
             )
 
-            summary = rows[0] if rows else {
-                "total_tickets": 0,
-                "breached_tickets": 0,
-                "open_tickets": 0,
-                "high_priority_tickets": 0,
-            }
+            summary = (
+                rows[0]
+                if rows
+                else {
+                    "total_tickets": 0,
+                    "breached_tickets": 0,
+                    "open_tickets": 0,
+                    "high_priority_tickets": 0,
+                }
+            )
             rows_returned = 1
             total = int(summary["total_tickets"])
             breached = int(summary["breached_tickets"])
@@ -417,7 +492,7 @@ class SafePGToolService:
             error_code = "DB_READ_ERROR"
             raise
         finally:
-            await self._record_audit(
+            await self._record_audit_safe(
                 ctx=ctx,
                 tool_name="get_sla_summary",
                 raw_params=raw_params,

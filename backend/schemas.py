@@ -136,7 +136,8 @@ class TicketCreateRequest(BaseModel):
     order_id: str | None = Field(default=None, max_length=64)
     language: LanguageCode = "es-MX"
     subject: str = Field(min_length=2, max_length=200)
-    body: str = Field(min_length=3, max_length=1000)
+    # Absolute safety ceiling; runtime MAX_TICKET_CHARS env var is enforced in FastAPI
+    body: str = Field(min_length=3, max_length=10000)
 
 
 class HITLDecisionRequest(BaseModel):
@@ -186,6 +187,20 @@ class HITLApprovalRecord(BaseModel):
     created_at: datetime
 
 
+class ExecutedActionRecord(BaseModel):
+    """Immutable ledger record of an executed deterministic action (UNIQUE per ticket_id)."""
+
+    action_id: UUID
+    ticket_id: str
+    tenant_id: str
+    trace_id: UUID
+    action_type: str
+    status: Literal["EXECUTED"]
+    approved_by: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    executed_at: datetime
+
+
 class TicketTraceResponse(BaseModel):
     """Full auditable execution trace powering OpenAPI responses and Mission Control UI."""
 
@@ -209,6 +224,7 @@ class TicketTraceResponse(BaseModel):
     mcp_audit_logs: list[MCPAuditRecord] = Field(default_factory=list)
     transitions: list[StateTransitionRecord] = Field(default_factory=list)
     hitl_approval: HITLApprovalRecord | None = None
+    executed_action: ExecutedActionRecord | None = None
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     total_latency_ms: int = 0
     replayed_from_idempotency: bool = False

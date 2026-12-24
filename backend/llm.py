@@ -159,12 +159,16 @@ class GeminiLLMProvider:
         usage_obj = getattr(interaction, "usage", None)
         in_tok = int(getattr(usage_obj, "total_input_tokens", 0) or 0)
         out_tok = int(getattr(usage_obj, "total_output_tokens", 0) or 0)
-        tot_tok = int(getattr(usage_obj, "total_tokens", in_tok + out_tok) or (in_tok + out_tok))
+        thought_tok = int(getattr(usage_obj, "total_thought_tokens", 0) or 0)
+        billed_out = out_tok + thought_tok
+        tot_tok = int(
+            getattr(usage_obj, "total_tokens", in_tok + billed_out) or (in_tok + billed_out)
+        )
         usage = TokenUsage(
             input_tokens=in_tok,
-            output_tokens=out_tok,
+            output_tokens=billed_out,
             total_tokens=tot_tok,
-            estimated_cost_usd=estimate_cost_usd(self._model, in_tok, out_tok),
+            estimated_cost_usd=estimate_cost_usd(self._model, in_tok, billed_out),
         )
         return parsed, usage
 

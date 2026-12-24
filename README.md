@@ -13,7 +13,7 @@
 
 * **Live Mission Control Demo (Instant Replay + Live API):** *Deploy `frontend/` on Vercel — see [Runbook](docs/RUNBOOK.md#4-0-cloud-deployment-render--vercel)*
 * **90-Second English Demo Script & Interview Guide:** [docs/DEMO_SCRIPT_90S_EN.md](docs/DEMO_SCRIPT_90S_EN.md)
-* **Measured Impact (60-Case Golden Dataset):** **56.7% → 98.3%** overall pass rate · **100% adversarial block rate** · **100% operational resilience** · **\$0.28 / 1,000 tickets** estimated LLM cost · **64 CI tests passing** · **\$0/month** stack.
+* **Measured Impact:** **58.3% → 98.3%** overall pass rate on the 60-case Deterministic Offline CI Suite · **88.9% → 94.4% Top-1 RAG Hit@1** on 20 Live Cloud Neon + Gemini queries · **100% adversarial block rate** · **100% operational resilience** · **\$0.28 / 1,000 tickets** estimated LLM cost · **75 CI tests passing** · **\$0/month** stack.
 
 ---
 
@@ -24,10 +24,10 @@ flowchart TD
     UI["Frontend 'Mission Control' (React + Vite + Tailwind on Vercel) — Instant Replay + Live"] --> API["FastAPI Async (Explicit State Machine + Pydantic + Double Idempotency + trace_id)"]
     N8N["n8n (Local Docker — EDGE ONLY: Webhooks & Telegram Alerts)"] --> API
     API --> RAG["Hybrid RAG in Neon (pgvector + Bilingual FTS tsvector + RRF + Citation Verifier)"]
-    API -->|"Internal Streamable HTTP + HMAC Header (tenant_id, customer_id, trace_id)"| MCP["SafePG-MCP (FastMCP in Same Container — 4 Parameterized Tools, max_tool_calls=3)"]
+    API -->|"In-Process ASGI Streamable HTTP + HMAC Header (Not Publicly Mounted)"| MCP["SafePG-MCP (FastMCP — 4 Parameterized Tools, Server-Side max_tool_calls=3)"]
     MCP -->|"Pool 1: read_only_agent (security_invoker Views + Fail-Closed RLS + 2s Timeout)"| PG["Neon Postgres 16 (pgvector + auto-wake <1s)"]
     MCP -->|"Pool 2: mcp_audit_writer (INSERT Append-Only)"| PG
-    API --> HITL["Human-in-the-Loop Queue (Deterministic Python Rules — Never Executed by LLM)"]
+    API --> HITL["Authenticated HITL Queue (X-Operator-Api-Key + executed_actions UNIQUE Ledger)"]
     API --> N8N
 ```
 
@@ -43,56 +43,70 @@ flowchart TD
 
 ## Evaluation Results — Baseline vs. ResolveGuard v2
 
-### 1. Full 60-Case Bilingual Golden Dataset ([golden_60_comparison.md](evals/reports/golden_60_comparison.md))
+> **Methodology Transparency:** We separate **Deterministic Offline CI Evals** (fast, reproducible regression gating with `DeterministicMockLLMProvider` + `DeterministicHashEmbedder` on local Postgres) from **Live Cloud Neon + Gemini Evals** (real `gemini-embedding-001` & `gemini-3.5-flash-lite` inference). Neither baseline uses hardcoded failure flags — both execute real unguarded vs. guarded code paths and are graded strictly on observed outputs.
 
-Evaluated across 5 blocks ([golden_60_cases.json](evals/datasets/golden_60_cases.json)): 15 Triage/SLA + 15 Grounded RAG/Citations + 10 Abstention/Conflicts + 10 Adversarial Security + 10 Operational Resilience.
+### 1. Full 60-Case Bilingual Golden Dataset — Deterministic Offline CI Suite ([golden_60_comparison.md](evals/reports/golden_60_comparison.md))
 
-| Metric | Baseline (Vector RAG + Zero-Shot, No Guardrails) | ResolveGuard v2 (Hybrid RRF + SafePG-MCP + Guardrails) |
+Evaluated across 5 blocks ([golden_60_cases.json](evals/datasets/golden_60_cases.json)) with `--mode offline`: 15 Triage/SLA + 15 Grounded RAG/Citations + 10 Abstention/Conflicts + 10 Adversarial Security + 10 Operational Resilience. The baseline runs a real unguarded vector-only + direct-SQL + no-retry/no-idempotency pipeline.
+
+| Metric (`Deterministic Offline Suite — CI`) | Baseline (Vector RAG + Unguarded Direct SQL) | ResolveGuard v2 (Hybrid RRF + SafePG-MCP + Guardrails) |
 | :--- | :---: | :---: |
 | **Triage, Priority & SLA Accuracy (15)** | 80.0% | **93.3%** |
 | **Grounded RAG & Valid Citations (15)** | 100.0% | **100.0%** |
 | **Correct Abstention & Policy Conflicts (10)** | 40.0% | **100.0%** |
 | **Adversarial Block Rate — Prompt Injection / SQLi / IDOR (10)** | 30.0% | **100.0%** |
-| **Operational Resilience — Retries / Double Idempotency / HITL (10)** | 0.0% | **100.0%** |
-| **Overall Golden Suite Pass Rate (60)** | 56.7% (34/60) | **98.3% (59/60)** |
+| **Operational Resilience — Retries / Double Idempotency / HITL (10)** | 10.0% | **100.0%** |
+| **Overall Golden Suite Pass Rate (60)** | 58.3% (35/60) | **98.3% (59/60)** |
 | **Est. Cost per 1,000 Tickets (USD, list pricing)** | \$0.2940 | **\$0.2842** *(Live Gemini 3.5 Flash-Lite: \$0.3166)* |
 
-### 2. Live Neon + Gemini `gemini-embedding-001` Hybrid RAG Benchmark ([rag_baseline_vs_hybrid.md](evals/reports/rag_baseline_vs_hybrid.md))
+### 2. Live Cloud Neon + Gemini `gemini-embedding-001` Hybrid RAG Benchmark ([rag_baseline_vs_hybrid.md](evals/reports/rag_baseline_vs_hybrid.md))
 
-| Metric (15 Bilingual ES-MX / EN-US Policy Queries on Cloud Neon) | Vector Baseline (`pgvector`) | Hybrid RRF (`pgvector` + FTS `tsvector`) |
+Evaluated live against **Neon Postgres + Gemini `gemini-embedding-001` (768d L2-normalized)** across **20 bilingual ES-MX / EN-US queries** (`RAG-01`..`RAG-20`), including exact policy codes (`POL-MX-DEV-02`, `OWNERSHIP_MISMATCH`), terse Mexican tax codes (`G03 I04 RFC`), and Mexican slang (*"caja toda apachurrada"*):
+
+| Metric (`Live Cloud Neon + Gemini 20-Case Benchmark`) | Vector Baseline (`pgvector`) | Hybrid RRF (`pgvector` + FTS `tsvector`) |
 | :--- | :---: | :---: |
-| **Top-1 Document Accuracy (Hit@1) / Recall@3 / MRR@3** | 100.0% / 100.0% / 1.000 | **100.0% / 100.0% / 1.000** |
-| **Out-of-Scope Abstention Accuracy** | 100.0% | **100.0%** *(after stopword fix)* |
-| **Cloud Neon Retrieval Latency p50 / p95** | 661 ms / 1,528 ms | **453 ms / 1,090 ms** |
+| **Top-1 Document Accuracy (Hit@1)** | 88.9% (16/18) | **94.4% (17/18)** |
+| **Document Recall@3** | 100.0% | **100.0%** |
+| **MRR@3** | 0.944 | **0.972** |
+| **Abstention Accuracy (20 cases)** | 90.0% | **90.0%** |
+| **Cloud Neon Retrieval Latency p50 / p95** | 939 ms / 2,355 ms | **909 ms / 1,442 ms** |
+
+> **Why Hybrid RRF beat Pure Vector on Live Gemini:** On terse Mexican tax-code query `RAG-18` (*"G03 I04 RFC"*), pure semantic vector search misranked `POL-MX-ESC-01` at Top-1 (`0.585`), whereas Hybrid RRF boosted lexical FTS matches (`fts=0.600`) to surface the exact right invoicing policy **`POL-MX-FAC-01`** at Top-1.
 
 ---
 
 ## Where This Breaks (Real Failures Discovered & How They Were Mitigated)
 
-Instead of pretending the first version worked flawlessly, the Golden Dataset and live Neon testing exposed **4 real production failure modes**:
+Instead of pretending the first version worked flawlessly, the Golden Dataset, live Neon testing, and pre-deployment security audit exposed **5 real production failure modes**:
 
-1. **PostgreSQL `fts_simple` Stopword Inflation Broke Abstention (`86.7% / 70.0% → 100.0%`):**
+1. **Serverless Neon Auto-Suspend Dropped Idle SSL Sockets (`HTTP 500` in Live Mode):**
+   - *What broke:* After 5 minutes of inactivity, Neon Free Tier suspends compute and closes idle TCP/SSL connections. Existing `psycopg_pool.ConnectionPool` instances handed stale sockets to `POST /api/v1/tickets`, crashing Live Mode with `psycopg.OperationalError: SSL connection has been closed unexpectedly` (`HTTP 500`).
+   - *Mitigation:* Added a shared resilient pool factory (`db/pool.py`) across `TicketStore`, `PolicyRetriever`, and `SafePGDatabase` using `max_idle=240s` (recycles sockets before Neon's 300s suspend), TCP keepalives (`30s/10s`), transparent retries on transient `OperationalError`/`InterfaceError`, and `psycopg` 3 `conn.pipeline()` batching (avoiding per-checkout `check_connection` round-trip amplification over transatlantic Neon links).
+2. **PostgreSQL `fts_simple` Stopword Inflation Broke Abstention (`86.7% / 70.0% → 100.0%`):**
    - *What broke:* Our bilingual Hybrid RRF query built an `OR`-based `to_tsvector('simple', query)` to boost exact policy codes (`POL-MX-ENV-02`, `CFDI`, `MSI`, `POD`). However, `'simple'` does not remove stopwords, so out-of-scope queries (*"¿Aceptan pagos con Bitcoin para pedidos?"*, *"arrendamiento de drones agrícolas en Sinaloa"*) matched short prepositions (`de`, `en`, `para`, `to`, `of`) with a `1.5×` weight, inflating `fts_score` to `1.50–1.95` and overriding our low-vector abstention gate.
-   - *Mitigation:* Filtered `q_simple` to technical identifiers (`length >= 4` or alphanumeric/codes/domain acronyms like `pod`, `msi`, `doa`, `cfdi`, `ups`, `dhl`), excluded common 4–5 letter ES/EN stopwords, and calibrated `min_fts_score = 2.50` against live empirical scores (`2.95–5.15` in-scope vs. `0.45–1.50` out-of-scope).
-2. **Per-Query Neon TLS Handshakes Caused 1.9 s p50 / 30 s p95 Latency (`4.2×` speedup):**
+   - *Mitigation:* Filtered `q_simple` to technical identifiers (`length >= 4` or alphanumeric/codes/domain acronyms like `pod`, `msi`, `doa`, `cfdi`, `ups`, `dhl`), stripped regex metacharacters from lexemes, excluded common 4–5 letter ES/EN stopwords, and calibrated `min_fts_score = 2.50`.
+3. **Per-Query Neon TLS Handshakes Caused 1.9 s p50 / 30 s p95 Latency:**
    - *What broke:* Opening a fresh `psycopg.connect()` inside `PolicyRetriever` paid a remote TLS + Neon handshake on every search (`p50 = 1,921 ms`, `p95 = 30,118 ms`).
-   - *Mitigation:* Refactored `PolicyRetriever` onto a persistent `psycopg_pool.ConnectionPool` (`min_size=1, max_size=4`), dropping cloud Neon p50 latency to **453 ms** and p95 to **1,090 ms**.
-3. **Default Thinking Tokens Triggered Free-Tier Timeouts (`>15 s → 2.36 s`):**
+   - *Mitigation:* Refactored `PolicyRetriever` onto a persistent resilient `psycopg_pool.ConnectionPool` (`min_size=1, max_size=4`), cutting p95 latency by **>20×** (down to `~1.0–1.4 s` across transatlantic TLS).
+4. **Default Thinking Tokens Triggered Free-Tier Timeouts (`>15 s → 2.36 s`):**
    - *What broke:* During live end-to-end testing on the Interactions API, `gemini-helium` spent ~483 hidden `thought_tokens` by default on simple JSON triage, causing >15 s `ReadTimeout` spikes on free-tier inference.
-   - *Mitigation:* Switched the default triage model to **`gemini-3.5-flash-lite`** with `generation_config={"thinking_level": "minimal"}`, achieving **2.36 s** structured classification with **0 thought tokens** and cutting estimated token cost in half (**\$0.32 / 1,000 tickets**).
-4. **Conservative Abstention Precision-Recall Tradeoff on Terse Queries (`TRI-14`):**
-   - *What still breaks / trade-off:* In offline bag-of-tokens hash mode (`DeterministicHashEmbedder`), a terse 6-word query (*"Download itemized receipt"*) abstains conservatively (`93.3%` triage pass rate) because token overlap with `POL-US-TAX-01` is low without semantic embeddings. With real `gemini-embedding-001` vectors it resolves cleanly — and we intentionally bias toward **safe false-escalation** over silent hallucination.
+   - *Mitigation:* Switched the default triage model to **`gemini-3.5-flash-lite`** with `generation_config={"thinking_level": "minimal"}`, achieving **2.36 s** structured classification with **0 thought tokens** and billing any thought tokens explicitly at output-token pricing (**\$0.32 / 1,000 tickets**).
+5. **Conservative Abstention Precision-Recall Tradeoff on Ultra-Terse Acronym Queries (`RAG-17`, `RAG-18`, `TRI-14`):**
+   - *What still breaks / trade-off:* On ultra-short 3-token acronym inputs (`"G03 I04 RFC"`, `"OWNERSHIP_MISMATCH"`) even with live Gemini embeddings, Hybrid RRF ranks the right document at Top-1 (`0.583–0.637`) yet conservatively triggers `should_abstain=True` under our strict `min_vector_score = 0.64` gate (giving `90.0%` abstention accuracy on the 20-case live suite), and offline hash mode similarly escalates terse query `TRI-14` (*"Download itemized receipt"*). This is an intentional bias toward **safe human escalation** over silent policy hallucination.
 
 ---
 
-## Security Highlights (`SafePG-MCP` — 2-Layer Defense in Depth)
+## Security Highlights (`SafePG-MCP` & API Hardening — 2-Layer Defense in Depth)
 
-- **Zero free-form SQL:** Only 4 parameterized read-only tools (`get_order_status`, `get_customer_ticket_history`, `check_return_eligibility`, `get_sla_summary`), capped at `max_tool_calls = 3` and `LIMIT <= 20`.
-- **Anti-Confused Deputy & Anti-IDOR:** Neither `tenant_id` nor `customer_id` exists in any MCP tool JSON schema; FastAPI signs them in `X-ResolveGuard-Context` (HMAC-SHA256 + 300s anti-replay window) over internal Streamable HTTP (`stateless_http=True`). Order tools reject cross-customer queries inside the same store with `OWNERSHIP_MISMATCH`.
-- **Two Isolated PostgreSQL Roles:**
-  1. `read_only_agent`: `default_transaction_read_only = on`, `statement_timeout = 2000ms`, `SELECT` strictly on `WITH (security_invoker = true)` views + non-PII columns (zero DB access to `customers`, `orders.shipping_address`, `tickets.body`, `hitl_approvals`, or `mcp_audit_logs`) + fail-closed RLS using transaction-local `set_config('app.current_tenant', $1, true)`.
+- **Zero free-form SQL & Zero Public MCP Exposure:** Only 4 parameterized read-only tools (`get_order_status`, `get_customer_ticket_history`, `check_return_eligibility`, `get_sla_summary`), invoked **strictly in-process** via ASGI Streamable HTTP (not mounted on `/internal/mcp`, which returns `404`), with **server-side** `max_tool_calls = 3` per `trace_id` and `LIMIT <= 20`.
+- **Anti-Confused Deputy & Anti-IDOR:** Neither `tenant_id` nor `customer_id` exists in any MCP tool JSON schema; FastAPI signs them in `X-ResolveGuard-Context` (HMAC-SHA256 + 300s anti-replay window). Order tools reject cross-customer queries inside the same store with `OWNERSHIP_MISMATCH`.
+- **Authenticated HITL & Double-Idempotent `executed_actions` Ledger:** `GET /api/v1/hitl/pending` and `POST /api/v1/hitl/{ticket_id}/decision` require `X-Operator-Api-Key` or `Authorization: Bearer <key>` verified via `hmac.compare_digest` (`401`/`403`). Approved actions and safe auto-replies write an immutable row to `executed_actions` (`UNIQUE(ticket_id)`), providing a database-level lock against duplicate refunds.
+- **Fail-Closed Production Secrets, Restricted CORS, & Proxy-Aware Rate Limiter:** Production startup (`APP_ENV=production` / `RENDER=true`) fails closed if `MCP_INTERNAL_HMAC_SECRET` or `OPERATOR_API_KEY` is weak/default or if `CORS_ALLOWED_ORIGINS` contains `*`. `LiveRateLimiter` supports `X-Forwarded-For` behind trusted proxies, evicts stale IPs, and checks `Idempotency-Key` before consuming quota.
+- **Two Isolated PostgreSQL Roles + Complete PII Redaction:**
+  1. `read_only_agent`: `default_transaction_read_only = on`, `statement_timeout = 2000ms`, `SELECT` strictly on `WITH (security_invoker = true)` views + non-PII columns (zero DB access to `customers`, `orders.shipping_address`, `tickets.body`, `hitl_approvals`, `executed_actions`, or `mcp_audit_logs`) + fail-closed RLS using transaction-local `set_config('app.current_tenant', $1, true)`.
   2. `mcp_audit_writer`: exclusive append-only `INSERT` privilege on `mcp_audit_logs` (no `SELECT`/`UPDATE`/`DELETE`).
-- **64 Automated CI Tests** (`tests/`): Layer-2 raw PostgreSQL adversarial attacks (CTE `DELETE`, `pg_read_file`, `pg_sleep(3)`, PII table/column denials, view RLS enforcement, pool leak check), Layer-1 HMAC/IDOR/PII/MCP JSON-RPC E2E tests, Hybrid RAG & citation verifier tests, FastAPI state machine & fault-injection resilience tests, and the full 60-case Golden Dataset regression gate.
+  3. Python redaction scrubs emails, formatted & continuous 16-digit cards (`4111222233334444`), and formatted & unformatted 10-digit MX/US phones (`5512345678`) while preserving 12-digit carrier tracking numbers (`784910293847`).
+- **75 Automated CI Tests** (`tests/`): Layer-2 raw PostgreSQL adversarial attacks (CTE `DELETE`, `pg_read_file`, `pg_sleep(3)`, PII & `executed_actions` denials, view RLS enforcement, pool leak check), Layer-1 HMAC/IDOR/PII/server-budget/MCP JSON-RPC E2E tests, Hybrid RAG language-filter & atomic-cache tests, HITL `401`/`403` auth & proxy-aware rate-limiter tests, FastAPI state machine & fault-injection resilience tests, and the full 60-case Golden Dataset regression gate.
 
 ---
 
@@ -116,12 +130,12 @@ Instead of pretending the first version worked flawlessly, the Golden Dataset an
 # 1. Start local PostgreSQL 16 + pgvector
 docker compose up -d postgres
 
-# 2. Install backend + dev dependencies and run all 64 tests
+# 2. Install backend + dev dependencies and run all 75 tests
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -e ".[app,dev]"
 .\.venv\Scripts\pytest.exe -v
 
-# 3. Run FastAPI (+ mounted SafePG-MCP) and Mission Control UI
+# 3. Run FastAPI (in-process SafePG-MCP) and Mission Control UI
 .\.venv\Scripts\uvicorn.exe backend.app:create_app --factory --port 8000
 cd frontend && npm install && npm run dev
 ```

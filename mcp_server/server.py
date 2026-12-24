@@ -80,7 +80,11 @@ def build_mcp_server(
     """Create the FastMCP server bound to the 4 parameterized read-only tools."""
     cfg = settings or get_settings()
     database = db or SafePGDatabase(cfg)
-    service = SafePGToolService(database, max_rows_limit=cfg.max_rows_limit)
+    service = SafePGToolService(
+        database,
+        max_rows_limit=cfg.max_rows_limit,
+        max_tool_calls_per_trace=cfg.max_tool_calls_per_trace,
+    )
 
     mcp = FastMCP(
         name="SafePG-MCP",

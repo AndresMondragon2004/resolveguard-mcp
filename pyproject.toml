@@ -7,7 +7,7 @@ name = "resolveguard-mcp"
 version = "0.1.0"
 description = "Bilingual E-Commerce Support Triage & Safe-Data MCP Platform"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "psycopg[binary]>=3.2.0",
     "psycopg-pool>=3.2.0",
@@ -22,7 +22,7 @@ app = [
     "uvicorn[standard]>=0.32.0",
     "fastmcp>=2.0.0",
     "httpx>=0.28.0",
-    "google-genai>=1.10.0",
+    "google-genai>=3.8.0",
 ]
 dev = [
     "pytest>=8.3.0",

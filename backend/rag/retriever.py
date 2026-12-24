@@ -16,11 +16,11 @@ from __future__ import annotations
 import time
 from typing import Literal
 
-from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
 from backend.rag.embeddings import EmbeddingProvider, format_pgvector
+from db.pool import create_resilient_pool, run_with_db_retry
 
 LanguageCode = Literal["es-MX", "en-US"]
 
@@ -105,12 +105,11 @@ class PolicyRetriever:
 
     def open(self) -> None:
         if self._pool is None:
-            self._pool = ConnectionPool(
-                conninfo=self._dsn,
+            self._pool = create_resilient_pool(
+                self._dsn,
                 min_size=1,
                 max_size=4,
-                kwargs={"row_factory": dict_row},
-                open=True,
+                use_dict_row=True,
             )
 
     def close(self) -> None:
@@ -179,14 +178,21 @@ class PolicyRetriever:
                 NULL::int AS fts_rank
             FROM policy_chunks
             WHERE tenant_id = %s
+              AND language = %s
               AND embedding IS NOT NULL
             ORDER BY embedding <=> %s::vector
             LIMIT %s
         """
 
-        with self._get_pool().connection() as conn, conn.cursor() as cur:
-            cur.execute(sql, (query_vec, query_vec, query_vec, tenant_id, query_vec, top_k))
-            rows = cur.fetchall()
+        def _query() -> list[dict]:
+            with self._get_pool().connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    sql,
+                    (query_vec, query_vec, query_vec, tenant_id, language, query_vec, top_k),
+                )
+                return list(cur.fetchall())
+
+        rows = run_with_db_retry(_query)
 
         chunks = [RetrievedChunk.model_validate(dict(r)) for r in rows]
         should_abstain, reason = self._evaluate_abstention(chunks, mode="vector_baseline")
@@ -228,11 +234,16 @@ class PolicyRetriever:
                         'simple',
                         COALESCE(
                             (
-                                SELECT string_agg(quote_literal(replace(lex, '''', '')), ' | ')
-                                FROM unnest(
-                                    tsvector_to_array(to_tsvector(%s::regconfig, %s))
-                                ) AS lex
-                                WHERE length(lex) >= 2
+                                SELECT string_agg(quote_literal(clean_lex), ' | ')
+                                FROM (
+                                    SELECT regexp_replace(
+                            lex, '[^[:alnum:]_-]', '', 'g'
+                        ) AS clean_lex
+                                    FROM unnest(
+                                        tsvector_to_array(to_tsvector(%s::regconfig, %s))
+                                    ) AS lex
+                                ) s
+                                WHERE length(clean_lex) >= 2
                             ),
                             ''
                         )
@@ -241,19 +252,24 @@ class PolicyRetriever:
                         'simple',
                         COALESCE(
                             (
-                                SELECT string_agg(quote_literal(replace(lex, '''', '')), ' | ')
-                                FROM unnest(
-                                    tsvector_to_array(to_tsvector('simple', %s))
-                                ) AS lex
+                                SELECT string_agg(quote_literal(clean_lex), ' | ')
+                                FROM (
+                                    SELECT regexp_replace(
+                            lex, '[^[:alnum:]_-]', '', 'g'
+                        ) AS clean_lex
+                                    FROM unnest(
+                                        tsvector_to_array(to_tsvector('simple', %s))
+                                    ) AS lex
+                                ) s
                                 WHERE (
-                                    length(lex) >= 4
-                                    OR lex ~ '[0-9_-]'
-                                    OR lex IN (
+                                    length(clean_lex) >= 4
+                                    OR clean_lex ~ '[0-9_-]'
+                                    OR clean_lex IN (
                                         'pod', 'msi', 'doa', 'sat', 'ups',
                                         'dhl', 'rls', 'mcp', 'b2b'
                                     )
                                 )
-                                  AND lex NOT IN (
+                                  AND clean_lex NOT IN (
                                       'para', 'como', 'pero', 'esta', 'este',
                                       'esto', 'sobre', 'with', 'from', 'that',
                                       'this', 'have', 'what', 'when', 'your'
@@ -270,6 +286,7 @@ class PolicyRetriever:
                     ROW_NUMBER() OVER (ORDER BY embedding <=> %s::vector)::int AS vector_rank
                 FROM policy_chunks
                 WHERE tenant_id = %s
+                  AND language = %s
                   AND embedding IS NOT NULL
                 ORDER BY embedding <=> %s::vector
                 LIMIT %s
@@ -293,6 +310,7 @@ class PolicyRetriever:
                 FROM policy_chunks p
                 CROSS JOIN query_terms qt
                 WHERE p.tenant_id = %s
+                  AND p.language = %s
             ),
             fts_candidates AS (
                 SELECT
@@ -345,9 +363,11 @@ class PolicyRetriever:
             query_vec,
             query_vec,
             tenant_id,
+            language,
             query_vec,
             candidate_pool,
             tenant_id,
+            language,
             candidate_pool,
             self._rrf_k,
             self._rrf_k,
@@ -355,9 +375,12 @@ class PolicyRetriever:
             top_k,
         )
 
-        with self._get_pool().connection() as conn, conn.cursor() as cur:
-            cur.execute(sql, params)
-            rows = cur.fetchall()
+        def _query() -> list[dict]:
+            with self._get_pool().connection() as conn, conn.cursor() as cur:
+                cur.execute(sql, params)
+                return list(cur.fetchall())
+
+        rows = run_with_db_retry(_query)
 
         chunks = [RetrievedChunk.model_validate(dict(r)) for r in rows]
         should_abstain, reason = self._evaluate_abstention(chunks, mode="hybrid_rrf")

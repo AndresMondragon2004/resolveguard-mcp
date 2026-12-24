@@ -37,6 +37,7 @@ def write_env_from_admin_url(admin_url: str, env_path: Path = ENV_PATH) -> None:
     ro_pass = secrets.token_urlsafe(24)
     aw_pass = secrets.token_urlsafe(24)
     hmac_secret = secrets.token_urlsafe(32)
+    operator_key = secrets.token_urlsafe(32)
 
     ro_url = build_role_url(admin_url, "read_only_agent", ro_pass)
     aw_url = build_role_url(admin_url, "mcp_audit_writer", aw_pass)
@@ -44,14 +45,18 @@ def write_env_from_admin_url(admin_url: str, env_path: Path = ENV_PATH) -> None:
     content = "\n".join(
         [
             "# Generated locally by db/configure_env.py — NEVER commit this file to Git",
+            "APP_ENV=development",
             f"DATABASE_ADMIN_URL={admin_url.strip()}",
             f"DB_READ_ONLY_PASSWORD={ro_pass}",
             f"DATABASE_READ_ONLY_URL={ro_url}",
             f"DB_AUDIT_WRITER_PASSWORD={aw_pass}",
             f"DATABASE_AUDIT_WRITER_URL={aw_url}",
             f"MCP_INTERNAL_HMAC_SECRET={hmac_secret}",
+            f"OPERATOR_API_KEY={operator_key}",
+            "CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173",
+            "TRUST_PROXY_HEADERS=false",
             "",
-            "# Needed starting Week 2",
+            "# LLM & Embeddings",
             "LLM_PROVIDER=gemini",
             "GEMINI_API_KEY=your-gemini-api-key-here",
             "GEMINI_MODEL=gemini-3.5-flash-lite",

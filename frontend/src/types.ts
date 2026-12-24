@@ -86,6 +86,18 @@ export interface TokenUsage {
   estimated_cost_usd: number;
 }
 
+export interface ExecutedActionRecord {
+  action_id: string;
+  ticket_id: string;
+  tenant_id: string;
+  trace_id: string;
+  action_type: string;
+  status: "EXECUTED";
+  approved_by: string | null;
+  payload: Record<string, unknown>;
+  executed_at: string;
+}
+
 export interface TicketTraceResponse {
   ticket_id: string;
   trace_id: string;
@@ -107,6 +119,7 @@ export interface TicketTraceResponse {
   mcp_audit_logs: MCPAuditRecord[];
   transitions: StateTransitionRecord[];
   hitl_approval: HITLApprovalRecord | null;
+  executed_action?: ExecutedActionRecord | null;
   token_usage: TokenUsage;
   total_latency_ms: number;
   replayed_from_idempotency: boolean;

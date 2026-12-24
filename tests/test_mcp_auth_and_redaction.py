@@ -7,13 +7,16 @@ import json
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
+from backend.app import _parse_cors_origins, _resolve_operator_api_key
 from mcp_server.auth import (
     ContextAuthError,
     TrustedContext,
     sign_context,
     verify_context,
 )
+from mcp_server.config import SafePGSettings
 from mcp_server.redaction import (
     redact_free_text_fields,
     redact_text,
@@ -122,3 +125,63 @@ def test_sanitize_params_truncates_and_redacts() -> None:
     assert sanitized["limit"] == 5
     assert "leak@example.com" not in sanitized["order_id"]
     assert sanitized["order_id"].endswith("...[TRUNCATED]")
+
+
+def test_redact_unformatted_cards_and_10_digit_phones() -> None:
+    """Continuous 16-digit cards and unformatted 10-digit MX/US phones must be redacted."""
+    raw = (
+        "Mi tarjeta 4111222233334444 fue cobrada doble, llámame al 5512345678 "
+        "o en US al 5125550148. Mi guía FedEx es 784910293847 y pedido ORD-MX-1001."
+    )
+    cleaned = redact_text(raw)
+    assert "4111222233334444" not in cleaned
+    assert "5512345678" not in cleaned
+    assert "5125550148" not in cleaned
+    assert "[REDACTED_CARD]" in cleaned
+    assert cleaned.count("[REDACTED_PHONE]") == 2
+    # 12-digit FedEx tracking and order IDs must remain untouched
+    assert "784910293847" in cleaned
+    assert "ORD-MX-1001" in cleaned
+
+
+def test_production_config_fails_closed_on_default_secrets_and_wildcard_cors() -> None:
+    """Production startup must fail closed on placeholder secrets and wildcard CORS."""
+    with pytest.raises(ValidationError, match="MCP_INTERNAL_HMAC_SECRET"):
+        SafePGSettings(
+            app_env="production",
+            mcp_internal_hmac_secret="change-me-local-dev-hmac-secret",
+        )
+
+    with pytest.raises(ValidationError, match="MCP_INTERNAL_HMAC_SECRET"):
+        SafePGSettings(
+            app_env="production",
+            mcp_internal_hmac_secret="short-secret",
+        )
+
+    strong = SafePGSettings(
+        app_env="production",
+        mcp_internal_hmac_secret="prod-9f8e7d6c5b4a3210fedcba9876543210",
+    )
+    assert strong.app_env == "production"
+
+    with pytest.raises(ValueError, match="OPERATOR_API_KEY"):
+        _resolve_operator_api_key("dev-operator-api-key-change-in-production", app_env="production")
+
+    with pytest.raises(ValueError, match="OPERATOR_API_KEY"):
+        _resolve_operator_api_key("", app_env="production")
+
+    assert (
+        _resolve_operator_api_key(
+            "op-prod-9f8e7d6c5b4a3210fedcba9876543210",
+            app_env="production",
+        )
+        == "op-prod-9f8e7d6c5b4a3210fedcba9876543210"
+    )
+
+    with pytest.raises(ValueError, match="Wildcard"):
+        _parse_cors_origins("*")
+
+    assert _parse_cors_origins("https://app.vercel.app/,http://localhost:5173") == [
+        "https://app.vercel.app",
+        "http://localhost:5173",
+    ]

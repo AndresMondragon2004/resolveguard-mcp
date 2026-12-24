@@ -1,4 +1,4 @@
-"""Dual-pool PostgreSQL layer for SafePG-MCP.
+"""Dual-pool PostgreSQL layer for SafePG-MCP (hardened for Neon serverless auto-suspend).
 
 Pool 1 (`read_only_agent`):
   - Enforces `default_transaction_read_only = on`, `statement_timeout = 2000ms`,
@@ -18,9 +18,9 @@ import json
 from typing import Any
 from uuid import UUID
 
-from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from db.pool import create_resilient_pool, run_with_db_retry
 from mcp_server.config import SafePGSettings
 
 
@@ -33,21 +33,20 @@ class SafePGDatabase:
         self._audit_writer_pool: ConnectionPool | None = None
 
     def open(self) -> None:
-        """Initialize both isolated PostgreSQL connection pools."""
+        """Initialize both isolated PostgreSQL connection pools with stale-socket checks."""
         if self._read_only_pool is None:
-            self._read_only_pool = ConnectionPool(
-                conninfo=self._settings.database_read_only_url,
+            self._read_only_pool = create_resilient_pool(
+                self._settings.database_read_only_url,
                 min_size=1,
                 max_size=5,
-                kwargs={"row_factory": dict_row},
-                open=True,
+                use_dict_row=True,
             )
         if self._audit_writer_pool is None:
-            self._audit_writer_pool = ConnectionPool(
-                conninfo=self._settings.database_audit_writer_url,
+            self._audit_writer_pool = create_resilient_pool(
+                self._settings.database_audit_writer_url,
                 min_size=1,
                 max_size=3,
-                open=True,
+                use_dict_row=False,
             )
 
     def close(self) -> None:
@@ -72,14 +71,18 @@ class SafePGDatabase:
         """Run a parameterized read query under `read_only_agent` with LOCAL tenant RLS."""
         self._ensure_open()
         assert self._read_only_pool is not None
+        pool = self._read_only_pool
 
-        with self._read_only_pool.connection() as conn:
-            with conn.transaction(), conn.cursor() as cur:
-                # Transaction-local (`true`) prevents tenant leaks across pooled connections
-                cur.execute("SELECT set_config('app.current_tenant', %s, true)", (tenant_id,))
-                cur.execute(query, params)
-                rows = cur.fetchall()
-                return [dict(row) for row in rows]
+        def _op() -> list[dict[str, Any]]:
+            with pool.connection() as conn:
+                with conn.transaction(), conn.cursor() as cur:
+                    # Transaction-local (`true`) prevents tenant leaks across pooled connections
+                    cur.execute("SELECT set_config('app.current_tenant', %s, true)", (tenant_id,))
+                    cur.execute(query, params)
+                    rows = cur.fetchall()
+                    return [dict(row) for row in rows]
+
+        return run_with_db_retry(_op)
 
     def write_audit_log(
         self,
@@ -96,31 +99,35 @@ class SafePGDatabase:
         """Append one audit record using the dedicated `mcp_audit_writer` pool."""
         self._ensure_open()
         assert self._audit_writer_pool is not None
+        pool = self._audit_writer_pool
 
-        with self._audit_writer_pool.connection() as conn:
-            with conn.transaction(), conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO mcp_audit_logs (
-                        trace_id,
-                        tenant_id,
-                        tool_name,
-                        sanitized_params,
-                        rows_returned,
-                        latency_ms,
-                        status,
-                        error_code
+        def _op() -> None:
+            with pool.connection() as conn:
+                with conn.transaction(), conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO mcp_audit_logs (
+                            trace_id,
+                            tenant_id,
+                            tool_name,
+                            sanitized_params,
+                            rows_returned,
+                            latency_ms,
+                            status,
+                            error_code
+                        )
+                        VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)
+                        """,
+                        (
+                            str(trace_id),
+                            tenant_id,
+                            tool_name,
+                            json.dumps(sanitized_params),
+                            max(0, rows_returned),
+                            max(0, latency_ms),
+                            status,
+                            error_code,
+                        ),
                     )
-                    VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)
-                    """,
-                    (
-                        str(trace_id),
-                        tenant_id,
-                        tool_name,
-                        json.dumps(sanitized_params),
-                        max(0, rows_returned),
-                        max(0, latency_ms),
-                        status,
-                        error_code,
-                    ),
-                )
+
+        run_with_db_retry(_op)

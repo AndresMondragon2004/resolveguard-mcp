@@ -435,6 +435,19 @@ class SupportTriageOrchestrator:
                 )
                 current_state = "NEEDS_HUMAN_APPROVAL"
             else:
+                exec_start = time.perf_counter()
+                executed_rec = await asyncio.to_thread(
+                    self._store.record_executed_action,
+                    ticket_id=ticket_id,
+                    tenant_id=req.tenant_id,
+                    trace_id=trace_id,
+                    action_type="send_grounded_auto_reply",
+                    approved_by="system_auto_policy",
+                    payload={
+                        "draft_customer_reply": draft_reply,
+                        "verified_citations": [c.model_dump() for c in verified_citations],
+                    },
+                )
                 await self._transition(
                     ticket_id=ticket_id,
                     tenant_id=req.tenant_id,
@@ -442,8 +455,11 @@ class SupportTriageOrchestrator:
                     from_state=current_state,
                     to_state="EXECUTING_ACTION",
                     actor="system",
-                    metadata={"executed_action": "send_grounded_auto_reply"},
-                    latency_ms=1,
+                    metadata={
+                        "executed_action": "send_grounded_auto_reply",
+                        "action_id": str(executed_rec.action_id),
+                    },
+                    latency_ms=max(1, int((time.perf_counter() - exec_start) * 1000)),
                 )
                 current_state = "EXECUTING_ACTION"
 
@@ -474,14 +490,21 @@ class SupportTriageOrchestrator:
             )
 
         total_latency_ms = int((time.perf_counter() - total_start) * 1000)
+        # Persist rich trace artifacts so GET /tickets/{id} & HITL approve/reject retain all data
+        await asyncio.to_thread(
+            self._store.save_trace_artifacts,
+            ticket_id,
+            {
+                "retrieved_chunks": [c.model_dump() for c in retrieved_chunks],
+                "mcp_tool_calls": [c.model_dump() for c in mcp_calls],
+                "verified_citations": [c.model_dump() for c in verified_citations],
+                "draft_customer_reply": draft_reply,
+                "token_usage": total_usage.model_dump(),
+                "total_latency_ms": total_latency_ms,
+            },
+        )
         return await self.get_ticket_trace(
             ticket_id,
-            retrieved_chunks=retrieved_chunks,
-            mcp_tool_calls=mcp_calls,
-            verified_citations=verified_citations,
-            draft_customer_reply=draft_reply,
-            token_usage=total_usage,
-            total_latency_ms=total_latency_ms,
             replayed_from_idempotency=False,
         )
 
@@ -493,7 +516,6 @@ class SupportTriageOrchestrator:
         idempotency_key: str | None = None,
     ) -> TicketTraceResponse:
         """Resume a paused NEEDS_HUMAN_APPROVAL ticket with idempotent double-click protection."""
-        start = time.perf_counter()
         ticket_row, approval, already_decided = await asyncio.to_thread(
             self._store.decide_hitl_idempotent,
             ticket_id=ticket_id,
@@ -514,7 +536,7 @@ class SupportTriageOrchestrator:
         )
 
         if req.decision == "APPROVED":
-            # NEEDS_HUMAN_APPROVAL -> APPROVED -> EXECUTING_ACTION -> COMPLETED
+            # NEEDS_HUMAN_APPROVAL -> APPROVED -> EXECUTING_ACTION (real DB ledger) -> COMPLETED
             await self._transition(
                 ticket_id=ticket_id,
                 tenant_id=tenant_id,
@@ -529,6 +551,20 @@ class SupportTriageOrchestrator:
                 },
                 latency_ms=0,
             )
+            exec_start = time.perf_counter()
+            executed_rec = await asyncio.to_thread(
+                self._store.record_executed_action,
+                ticket_id=ticket_id,
+                tenant_id=tenant_id,
+                trace_id=trace_id,
+                action_type=approval.action_type,
+                approved_by=req.operator_id,
+                payload={
+                    "proposed_payload": approval.proposed_payload,
+                    "decision_note": req.note,
+                    "idempotency_key": idempotency_key,
+                },
+            )
             await self._transition(
                 ticket_id=ticket_id,
                 tenant_id=tenant_id,
@@ -538,10 +574,11 @@ class SupportTriageOrchestrator:
                 actor="system",
                 metadata={
                     "executed_action": approval.action_type,
+                    "action_id": str(executed_rec.action_id),
                     "approved_by": req.operator_id,
                     "executed_deterministically_by": "fastapi_service",
                 },
-                latency_ms=1,
+                latency_ms=max(1, int((time.perf_counter() - exec_start) * 1000)),
             )
             await self._transition(
                 ticket_id=ticket_id,
@@ -550,10 +587,14 @@ class SupportTriageOrchestrator:
                 from_state="EXECUTING_ACTION",
                 to_state="COMPLETED",
                 actor="system",
-                metadata={"resolution": "approved_and_executed"},
+                metadata={
+                    "resolution": "approved_and_executed",
+                    "action_id": str(executed_rec.action_id),
+                },
                 latency_ms=0,
                 resolution_summary=(
-                    f"Approved by {req.operator_id}; executed {approval.action_type}."
+                    f"Approved by {req.operator_id}; executed {approval.action_type} "
+                    f"(action_id={executed_rec.action_id})."
                 ),
             )
         else:
@@ -588,7 +629,6 @@ class SupportTriageOrchestrator:
 
         return await self.get_ticket_trace(
             ticket_id,
-            total_latency_ms=int((time.perf_counter() - start) * 1000),
             replayed_from_idempotency=False,
         )
 
@@ -596,30 +636,42 @@ class SupportTriageOrchestrator:
         self,
         ticket_id: str,
         *,
-        retrieved_chunks: list[RetrievedChunk] | None = None,
-        mcp_tool_calls: list[MCPToolInvocationRecord] | None = None,
-        verified_citations: list[CitationRef] | None = None,
-        draft_customer_reply: str | None = None,
-        token_usage: TokenUsage | None = None,
-        total_latency_ms: int = 0,
         replayed_from_idempotency: bool = False,
     ) -> TicketTraceResponse:
-        """Assemble the full TicketTraceResponse from PostgreSQL + in-flight step outputs."""
-        ticket, transitions, audits, hitl = await asyncio.to_thread(
+        """Assemble complete persisted TicketTraceResponse (never loses chunks/MCP/tokens)."""
+        ticket, transitions, audits, hitl, executed_action = await asyncio.to_thread(
             self._store.get_ticket_bundle,
             ticket_id,
         )
 
-        # Recover persisted draft & citations from POLICY_VALIDATION transition if fetched later
-        recovered_reply = draft_customer_reply
-        recovered_citations = verified_citations
-        for tr in transitions:
-            if tr.to_state == "POLICY_VALIDATION":
-                if recovered_reply is None:
-                    recovered_reply = tr.metadata.get("draft_customer_reply")
-                if recovered_citations is None:
-                    raw_cites = tr.metadata.get("verified_citations") or []
-                    recovered_citations = [CitationRef.model_validate(c) for c in raw_cites]
+        artifacts = ticket.get("trace_artifacts") or {}
+        if not isinstance(artifacts, dict):
+            artifacts = {}
+
+        recovered_chunks = [
+            RetrievedChunk.model_validate(c) for c in (artifacts.get("retrieved_chunks") or [])
+        ]
+        recovered_mcp_calls = [
+            MCPToolInvocationRecord.model_validate(c)
+            for c in (artifacts.get("mcp_tool_calls") or [])
+        ]
+        recovered_citations = [
+            CitationRef.model_validate(c) for c in (artifacts.get("verified_citations") or [])
+        ]
+        recovered_reply = artifacts.get("draft_customer_reply")
+        raw_usage = artifacts.get("token_usage")
+        recovered_usage = TokenUsage.model_validate(raw_usage) if raw_usage else TokenUsage()
+        recovered_latency = int(artifacts.get("total_latency_ms") or 0)
+
+        # Fallback recovery from POLICY_VALIDATION transition metadata for legacy rows
+        if recovered_reply is None or not recovered_citations:
+            for tr in transitions:
+                if tr.to_state == "POLICY_VALIDATION":
+                    if recovered_reply is None:
+                        recovered_reply = tr.metadata.get("draft_customer_reply")
+                    if not recovered_citations:
+                        raw_cites = tr.metadata.get("verified_citations") or []
+                        recovered_citations = [CitationRef.model_validate(c) for c in raw_cites]
 
         trace_id = (
             ticket["trace_id"]
@@ -642,13 +694,14 @@ class SupportTriageOrchestrator:
             escalation_reason=ticket.get("escalation_reason"),
             resolution_summary=ticket.get("resolution_summary"),
             draft_customer_reply=recovered_reply,
-            verified_citations=recovered_citations or [],
-            retrieved_chunks=retrieved_chunks or [],
-            mcp_tool_calls=mcp_tool_calls or [],
+            verified_citations=recovered_citations,
+            retrieved_chunks=recovered_chunks,
+            mcp_tool_calls=recovered_mcp_calls,
             mcp_audit_logs=audits,
             transitions=transitions,
             hitl_approval=hitl,
-            token_usage=token_usage or TokenUsage(),
-            total_latency_ms=total_latency_ms,
+            executed_action=executed_action,
+            token_usage=recovered_usage,
+            total_latency_ms=recovered_latency,
             replayed_from_idempotency=replayed_from_idempotency,
         )

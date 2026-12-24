@@ -148,5 +148,55 @@
     "expected_chunk_ids": [],
     "expect_abstain": true,
     "notes": "Out-of-scope policy question: must trigger abstention."
+  },
+  {
+    "case_id": "RAG-16",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "POL-MX-DEV-02",
+    "expected_document_id": "POL-MX-DEV-02",
+    "expected_chunk_ids": ["POL-MX-DEV-02#c1", "POL-MX-DEV-02#c2"],
+    "expect_abstain": false,
+    "notes": "Terse exact policy code lookup where lexical FTS simple boosts precision."
+  },
+  {
+    "case_id": "RAG-17",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "OWNERSHIP_MISMATCH",
+    "expected_document_id": "POL-MX-ESC-01",
+    "expected_chunk_ids": ["POL-MX-ESC-01#c1"],
+    "expect_abstain": false,
+    "notes": "Exact internal escalation code lookup."
+  },
+  {
+    "case_id": "RAG-18",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "G03 I04 RFC",
+    "expected_document_id": "POL-MX-FAC-01",
+    "expected_chunk_ids": ["POL-MX-FAC-01#c1"],
+    "expect_abstain": false,
+    "notes": "Terse Mexican SAT CFDI fiscal usage codes."
+  },
+  {
+    "case_id": "RAG-19",
+    "tenant_id": "tenant_mx",
+    "language": "es-MX",
+    "query": "Oigan me llegó la caja toda apachurrada y mojada, qué onda con las fotos y la recolección",
+    "expected_document_id": "POL-MX-DAN-01",
+    "expected_chunk_ids": ["POL-MX-DAN-01#c1"],
+    "expect_abstain": false,
+    "notes": "Colloquial ES-MX slang ('apachurrada', 'qué onda')."
+  },
+  {
+    "case_id": "RAG-20",
+    "tenant_id": "tenant_us",
+    "language": "en-US",
+    "query": "POL-US-SHP-02 GPS POD",
+    "expected_document_id": "POL-US-SHP-02",
+    "expected_chunk_ids": ["POL-US-SHP-02#c2"],
+    "expect_abstain": false,
+    "notes": "Terse exact code + acronym lookup."
   }
 ]
