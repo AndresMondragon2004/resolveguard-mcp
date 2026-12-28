@@ -15,6 +15,10 @@
 * **90-Second English Demo Script & Interview Guide:** [docs/DEMO_SCRIPT_90S_EN.md](docs/DEMO_SCRIPT_90S_EN.md)
 * **Measured Impact:** **58.3% → 98.3%** overall pass rate on the 60-case Deterministic Offline CI Suite · **88.9% → 94.4% Top-1 RAG Hit@1** on 20 Live Cloud Neon + Gemini queries · **100% adversarial block rate** · **100% operational resilience** · **\$0.28 / 1,000 tickets** estimated LLM cost · **75 CI tests passing** · **\$0/month** stack.
 
+<div align="center">
+  <img src="docs/mission-control.jpg" alt="ResolveGuard Mission Control — Explicit State Machine, SafePG-MCP Audit Log & Hybrid RAG Citations" width="960" />
+</div>
+
 ---
 
 ## Architecture (Zero Logo Soup, Clear Trust Boundaries)
