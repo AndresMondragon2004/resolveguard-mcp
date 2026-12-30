@@ -11,7 +11,7 @@
 
 **ResolveGuard** solves a real, high-stakes operational problem for bilingual B2B/B2C e-commerce support teams handling returns, shipping delays, **Marked-Delivered-Not-Received (POD)** disputes, warranties, and Mexican **CFDI 4.0 / MSI** billing exceptions. Instead of giving an LLM open SQL access or relying on fragile agent loops, ResolveGuard orchestrates every ticket through an **explicit PostgreSQL-persisted FastAPI state machine**, retrieves grounded policies via **Hybrid RAG (`pgvector` + bilingual PostgreSQL FTS + RRF)** with deterministic citation verification, queries order history exclusively through **`SafePG-MCP`** (HMAC-signed tenant/customer context, dual least-privilege PostgreSQL roles, `security_invoker` views, and fail-closed RLS), and halts all financial, POD, ambiguous, or adversarial cases in a **row-locked, double-idempotent Human-in-the-Loop (HITL)** queue.
 
-* **Live Mission Control Demo (Instant Replay + Live API):** *Deploy `frontend/` on Vercel — see [Runbook](docs/RUNBOOK.md#4-0-cloud-deployment-render--vercel)*
+* **Live Mission Control Demo (Instant Replay + Live API):** **[https://resolveguard.vercel.app](https://resolveguard.vercel.app)** *(Backend API: Render Free + Neon Postgres)*
 * **90-Second English Demo Script & Interview Guide:** [docs/DEMO_SCRIPT_90S_EN.md](docs/DEMO_SCRIPT_90S_EN.md)
 * **Measured Impact:** **58.3% → 98.3%** overall pass rate on the 60-case Deterministic Offline CI Suite · **88.9% → 94.4% Top-1 RAG Hit@1** on 20 Live Cloud Neon + Gemini queries · **100% adversarial block rate** · **100% operational resilience** · **\$0.28 / 1,000 tickets** estimated LLM cost · **75 CI tests passing** · **\$0/month** stack.
 
